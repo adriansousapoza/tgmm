@@ -15,17 +15,17 @@
         <link rel="canonical" href="https://adriansousapoza.github.io/tgmm/api/conditional-gaussian-mixture/">
       
       
-        <link rel="prev" href="../student-t-mixture/">
+        <link rel="prev" href="../base-mixture/">
       
       
-        <link rel="next" href="../generic-mixture/">
+        <link rel="next" href="../positive-unlabeled-mixture/">
       
       
         
       
       
       <link rel="icon" href="../../assets/tgmm-logo.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -33,10 +33,10 @@
       
     
     
-      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
       
         
-        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
       
       
 
@@ -57,6 +57,8 @@
     
       <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
     
+      <link rel="stylesheet" href="../../stylesheets/extra.css">
+    
       <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
     
     <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
@@ -65,28 +67,7 @@
 
     
     
-  <script type="module" src="https://cdn.jsdelivr.net/npm/@marimo-team/islands@0.25.1/dist/main.js"></script>
-<link
-    href="https://cdn.jsdelivr.net/npm/@marimo-team/islands@0.25.1/dist/style.css"
-    rel="stylesheet"
-    title="marimo-islands"
-    crossorigin="anonymous"
-/>
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link
-    rel="preconnect"
-    href="https://fonts.gstatic.com"
-    crossorigin
-/>
-<link href="https://fonts.googleapis.com/css2?family=Fira+Mono:wght@400;500;700&amp;family=Lora&amp;family=PT+Sans:wght@400;700&amp;display=swap" rel="stylesheet" />
-<link
-    rel="stylesheet"
-    href="https://cdn.jsdelivr.net/npm/katex@0.18.5/dist/katex.min.css"
-    integrity="sha384-2dNi/m6JtSiviznrOIZ5fTiZ5As0In2QwkuXSgoqcQtCNplvJAbt+jveeN+8en73"
-    crossorigin="anonymous"
-/>
-<marimo-filename hidden></marimo-filename>
-</head>
+  </head>
   
   
     
@@ -296,51 +277,11 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../user-guide/gaussian-mixture/" class="md-tabs__link">
-          
-  
-  
-  User Guide
-
-        </a>
-      </li>
-    
-  
-
-      
-        
-  
-  
-  
-  
-    
-    
-      <li class="md-tabs__item">
         <a href="../../tutorials/" class="md-tabs__link">
           
   
   
   Tutorials
-
-        </a>
-      </li>
-    
-  
-
-      
-        
-  
-  
-  
-  
-    
-    
-      <li class="md-tabs__item">
-        <a href="../../explainers/gpcm-shapes/" class="md-tabs__link">
-          
-  
-  
-  Explainers
 
         </a>
       </li>
@@ -609,7 +550,7 @@
   <span class="md-ellipsis">
     
   
-    User Guide
+    Tutorials
   
 
     
@@ -622,291 +563,6 @@
         
         <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
           <label class="md-nav__title" for="__nav_3">
-            <span class="md-nav__icon md-icon"></span>
-            
-  
-    User Guide
-  
-
-          </label>
-          <ul class="md-nav__list" data-md-scrollfix>
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../user-guide/gaussian-mixture/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Gaussian Mixture Model
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../user-guide/gpcm-covariance-models/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    GPCM Covariance Models
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../user-guide/other-mixture-families/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Other Mixture Families
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../user-guide/semi-supervised-pu/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Semi-Supervised and Positive-Unlabeled Fitting
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../user-guide/noise-missing-conditioning/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Noise, Missing Values and Conditioning
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../user-guide/gmm-initializer/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    GMM Initializer
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../user-guide/clustering-metrics/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Clustering Metrics
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../user-guide/plotting/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Plotting & Visualization
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-          </ul>
-        </nav>
-      
-    </li>
-  
-
-    
-      
-      
-  
-  
-  
-  
-    
-    
-    
-    
-      
-      
-        
-      
-    
-    
-    <li class="md-nav__item md-nav__item--nested">
-      
-        
-        
-          
-        
-        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_4" >
-        
-          
-          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
-            
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Tutorials
-  
-
-    
-  </span>
-  
-  
-
-            <span class="md-nav__icon md-icon"></span>
-          </label>
-        
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_4">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -951,14 +607,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../notebooks/01_gmm/" class="md-nav__link">
+      <a href="../../notebooks/01_introduction/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    1. Basic GMM
+    1. Introduction: Gaussian Mixtures and EM
   
 
     
@@ -979,14 +635,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../notebooks/02_em_algorithm/" class="md-nav__link">
+      <a href="../../notebooks/02_covariance_types/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    2. EM Algorithm Walkthrough
+    2. Covariance Types (6 classic + 14 GPCM)
   
 
     
@@ -1007,14 +663,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../notebooks/03_visualise/" class="md-nav__link">
+      <a href="../../notebooks/03_initialization/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    3. Visualization
+    3. Initialization
   
 
     
@@ -1035,14 +691,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../notebooks/04_cem/" class="md-nav__link">
+      <a href="../../notebooks/04_priors/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    4. CEM Algorithm
+    4. Priors (MAP and NIW)
   
 
     
@@ -1063,14 +719,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../notebooks/05_supervised_gmm/" class="md-nav__link">
+      <a href="../../notebooks/05_constraints_and_weights/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    5. Supervised Fitting
+    5. Constraints, Frozen Components and Sample Weights
   
 
     
@@ -1091,14 +747,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../notebooks/06_metrics/" class="md-nav__link">
+      <a href="../../notebooks/06_sampling/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    6. Metrics & Evaluation
+    6. Sampling
   
 
     
@@ -1119,14 +775,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../notebooks/07_sampling/" class="md-nav__link">
+      <a href="../../notebooks/07_metrics/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    7. Sampling
+    7. Metrics, Scores and Distances
   
 
     
@@ -1147,14 +803,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../notebooks/08_pca_plotting/" class="md-nav__link">
+      <a href="../../notebooks/08_cem_stochastic_em/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    8. PCA Plotting Demo
+    8. EM Variants (CEM, SEM, DAEM, SAEM, Gradient EM)
   
 
     
@@ -1175,14 +831,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../notebooks/09_priors/" class="md-nav__link">
+      <a href="../../notebooks/09_supervision/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    9. Using Priors (MAP)
+    9. Supervised, Semi-Supervised and PU Fitting
   
 
     
@@ -1203,14 +859,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../notebooks/10_niw_priors_comparison/" class="md-nav__link">
+      <a href="../../notebooks/10_dpgmm/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    10. NIW Priors Comparison
+    10. Dirichlet Process Mixtures
   
 
     
@@ -1231,14 +887,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../notebooks/11_dpgmm/" class="md-nav__link">
+      <a href="../../notebooks/11_hdbscan/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    11. Dirichlet Process Mixtures (Stick-Breaking & Gibbs Sampling)
+    11. HDBSCAN
   
 
     
@@ -1259,14 +915,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../notebooks/12_hdbscan/" class="md-nav__link">
+      <a href="../../notebooks/12_model_selection/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    12. HDBSCAN Clustering
+    12. Model Selection (BIC, AIC, ICL)
   
 
     
@@ -1287,14 +943,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../notebooks/13_model_selection/" class="md-nav__link">
+      <a href="../../notebooks/a1_kmeans/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    13. Model Selection (BIC, AIC, ICL)
+    Appendix A1: k-means++ and k-means (Lloyd's Algorithm) Step by Step
   
 
     
@@ -1315,355 +971,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../notebooks/14_stochastic_em/" class="md-nav__link">
+      <a href="../../notebooks/a2_benchmarks/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    14. Stochastic EM, Annealing & SAEM
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../notebooks/15_covariance_models/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    15. Covariance Structures (Classic Types and the 14 GPCM Models)
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../notebooks/16_student_t/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    16. Student-t Mixtures
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../notebooks/17_von_mises_fisher/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    17. Von Mises-Fisher Mixtures
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../notebooks/18_semi_supervised_pu/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    18. Semi-Supervised and Positive-Unlabeled Fitting
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../notebooks/19_noise_missing_conditioning/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    19. Noise, Missing Values and Conditioning
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-          </ul>
-        </nav>
-      
-    </li>
-  
-
-    
-      
-      
-  
-  
-  
-  
-    
-    
-    
-    
-      
-      
-        
-      
-    
-    
-    <li class="md-nav__item md-nav__item--nested">
-      
-        
-        
-          
-        
-        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
-        
-          
-          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
-            
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Explainers
-  
-
-    
-  </span>
-  
-  
-
-            <span class="md-nav__icon md-icon"></span>
-          </label>
-        
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_5">
-            <span class="md-nav__icon md-icon"></span>
-            
-  
-    Explainers
-  
-
-          </label>
-          <ul class="md-nav__list" data-md-scrollfix>
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../explainers/gpcm-shapes/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    GPCM Covariance Shapes
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../explainers/em-stepper/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    EM Step by Step
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../explainers/annealing/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Deterministic Annealing
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../explainers/metrics-intuition/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Clustering Metrics and Model Selection
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../explainers/data-designer/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Design Your Own Mixture
+    Appendix A2: Benchmarks Against Other Packages
   
 
     
@@ -1709,10 +1024,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" checked>
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
         
           
-          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
             
   
   
@@ -1730,8 +1045,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="true">
-          <label class="md-nav__title" for="__nav_6">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -1812,34 +1127,6 @@
     
   
     tgmm.BaseMixture
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../student-t-mixture/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    tgmm.StudentTMixture
   
 
     
@@ -1974,62 +1261,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../generic-mixture/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    tgmm.GenericMixture
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../vmf-mixture/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    tgmm.VonMisesFisherMixture
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../positive-unlabeled-mixture/" class="md-nav__link">
         
   
@@ -2094,6 +1325,34 @@
     
   
     tgmm.ClusteringMetrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../divergences/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distances between distributions
   
 
     
@@ -2341,7 +1600,7 @@
 <h1 id="conditionalgaussianmixture-api">ConditionalGaussianMixture API<a class="headerlink" href="#conditionalgaussianmixture-api" title="Permanent link">&para;</a></h1>
 <p><code>ConditionalGaussianMixture</code> is the result of <code>GaussianMixture.condition(x_obs, obs_dims)</code>: the distribution of the
 unobserved coordinates given the observed ones, one Gaussian mixture per conditioning row. Its <code>mean()</code> is Gaussian
-mixture regression. <code>GaussianMixture.marginal(dims)</code> (and <code>StudentTMixture.marginal</code>) return the marginal mixture over a
+mixture regression. <code>GaussianMixture.marginal(dims)</code> returns the marginal mixture over a
 subset of the coordinates. See the <a href="https://github.com/adriansousapoza/tgmm/blob/main/docs/superpowers/specs/2026-10-15-v05-marginal-condition-design.md">design
 note</a>
 for the equations and conventions.</p>
@@ -2381,7 +1640,7 @@ constructed directly.</p>
           <tr class="doc-section-item">
             <td><code><span title="tgmm.mixtures.conditional.ConditionalGaussianMixture.weights_">weights_</span></code></td>
             <td>
-                  <code>(<span title="torch.Tensor">Tensor</span>, <span title="shape">shape</span>(<span title="n">n</span>, <span title="K">K</span>))</code>
+                  <code>(<span title="torch.Tensor">Tensor</span>, shape(n, K))</code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -2392,7 +1651,7 @@ constructed directly.</p>
           <tr class="doc-section-item">
             <td><code><span title="tgmm.mixtures.conditional.ConditionalGaussianMixture.means_">means_</span></code></td>
             <td>
-                  <code>(<span title="torch.Tensor">Tensor</span>, <span title="shape">shape</span>(<span title="n">n</span>, <span title="K">K</span>, <span title="d_m">d_m</span>))</code>
+                  <code>(<span title="torch.Tensor">Tensor</span>, shape(n, K, d_m))</code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -2403,7 +1662,7 @@ constructed directly.</p>
           <tr class="doc-section-item">
             <td><code><span title="tgmm.mixtures.conditional.ConditionalGaussianMixture.covariances_">covariances_</span></code></td>
             <td>
-                  <code>(<span title="torch.Tensor">Tensor</span>, <span title="shape">shape</span>(<span title="K">K</span>, <span title="d_m">d_m</span>, <span title="d_m">d_m</span>))</code>
+                  <code>(<span title="torch.Tensor">Tensor</span>, shape(K, d_m, d_m))</code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -2826,7 +2085,7 @@ distribution is over, in increasing order.</p>
       <tbody>
           <tr class="doc-section-item">
             <td>
-                  <code>(<span title="torch.Tensor">Tensor</span>, <span title="shape">shape</span>(<span title="n">n</span>, <span title="d_m">d_m</span>))</code>
+                  <code>(<span title="torch.Tensor">Tensor</span>, shape(n, d_m))</code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -2893,7 +2152,7 @@ distribution is over, in increasing order.</p>
                 <code>Y</code>
             </td>
             <td>
-                  <code>(<span title="torch.Tensor">Tensor</span>, <span title="shape">shape</span>(<span title="n">n</span>, <span title="d_m">d_m</span>))</code>
+                  <code>(<span title="torch.Tensor">Tensor</span>, shape(n, d_m))</code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -3057,7 +2316,7 @@ density is evaluated on a grid.</p>
       <tbody>
           <tr class="doc-section-item">
             <td>
-                  <code>(<span title="torch.Tensor">Tensor</span>, <span title="shape">shape</span>(<span title="n">n</span>, <span title="n_draws">n_draws</span>, <span title="d_m">d_m</span>))</code>
+                  <code>(<span title="torch.Tensor">Tensor</span>, shape(n, n_draws, d_m))</code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -3289,10 +2548,10 @@ density is evaluated on a grid.</p>
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "navigation.tracking", "search.suggest", "search.highlight", "content.code.copy", "content.code.annotate"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "navigation.tracking", "search.suggest", "search.highlight", "content.code.copy", "content.code.annotate"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
     
     
-      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
       
         <script src="../../javascripts/mathjax.js"></script>
       
