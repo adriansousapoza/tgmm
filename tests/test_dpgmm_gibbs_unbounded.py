@@ -108,7 +108,7 @@ def test_unbounded_matches_truncated_given_same_init_k():
     # On well-separated data, truncated (max_components=K) and unbounded
     # (max_components=None, init_k=K) should start from the identical
     # k-means partition and settle on the identical final one for the same
-    # random_state -- the scenario notebooks/11_dpgmm.ipynb's
+    # random_state -- the scenario notebooks/10_dpgmm.ipynb's
     # "Truncated and unbounded Gibbs agree" section demonstrates. This is
     # not a universal guarantee on harder (overlapping/non-Gaussian) data,
     # where the two samplers' slightly different per-sweep rules can still
@@ -133,3 +133,46 @@ def test_unbounded_matches_truncated_given_same_init_k():
     assert truncated.n_components_ == unbounded.n_components_ == 3
     agreement = adjusted_rand_score(truncated.predict(X).numpy(), unbounded.predict(X).numpy())
     assert agreement == pytest.approx(1.0)
+
+
+def test_private_gibbs_hook_records_the_run_without_changing_it():
+    """scripts/make_assets/make_dpgmm_videos.py records the sampler through ``_gibbs_hook``; it must see every re-seating and draw nothing."""
+    X, _ = three_blob_data(n_per_cluster=15)
+    n = X.shape[0]
+
+    def make():
+        return GaussianMixture(n_components=None, max_components=None, init_k=5, alpha=1.0, max_iter=3, burn_in=0, random_state=0, device='cpu', **_dummy_priors())
+
+    plain = make().fit(X)
+    events = []
+
+    def hook(event, **info):
+        events.append((event, info.get('sweep'), info.get('i')))
+        if event == 'point':  # one log-probability per existing table, then one for a new table
+            assert info['log_probs'].shape[0] == len(info['ids']) + 1 and 0 <= info['choice'] <= len(info['ids'])
+        if event in ('init', 'sweep'):
+            assert sum(float(v[0]) for v in info['stats'].values()) == pytest.approx(n)  # every point sits at a table
+
+    hooked = make()
+    hooked._gibbs_hook = hook
+    hooked.fit(X)
+    assert [e for e in events if e[0] == 'init'] == [('init', None, None)]
+    assert [e[1:] for e in events if e[0] == 'point'] == [(sweep, i) for sweep in range(3) for i in range(n)]
+    assert [e[1] for e in events if e[0] == 'sweep'] == [0, 1, 2]
+    assert torch.equal(hooked.means_, plain.means_) and torch.equal(hooked.weights_, plain.weights_)
+
+
+def test_component_count_history_counts_the_active_tables_of_every_sweep():
+    """`n_components_history_` uses the rule of `n_components_` (expected count above `weight_threshold`), so its last entry is `n_components_`
+    and a larger threshold can only lower it."""
+    X, _ = three_blob_data(n_per_cluster=30)
+    n = X.shape[0]
+
+    def fit(threshold):
+        return GaussianMixture(n_components=None, max_components=None, init_k=8, alpha=1.0, max_iter=12, burn_in=0, random_state=0, device='cpu',
+                               weight_threshold=threshold, **_dummy_priors()).fit(X)
+
+    low, high = fit(1.0), fit(0.2 * n)
+    assert len(low.n_components_history_) == 12 and low.n_components_history_[-1] == low.n_components_
+    assert high.n_components_history_[-1] == high.n_components_ <= low.n_components_
+    assert all(h <= l for h, l in zip(high.n_components_history_, low.n_components_history_))

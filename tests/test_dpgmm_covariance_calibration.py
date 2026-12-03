@@ -27,7 +27,6 @@ scatter estimator (this file's subject) fixes it.
 """
 import numpy as np
 import pytest
-import torch
 
 from tgmm import GaussianMixture
 from tgmm.synthetic_data import generate_gmm_data

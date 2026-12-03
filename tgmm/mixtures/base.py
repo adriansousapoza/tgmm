@@ -1,24 +1,22 @@
 r"""
-BaseMixture: shared EM/CEM/SEM/SAEM/online-EM machinery for every tgmm
-mixture family (`GaussianMixture`, `StudentTMixture`,
-`VonMisesFisherMixture`).
+BaseMixture: the shared EM/CEM/SEM/SAEM/online-EM machinery behind
+`GaussianMixture` (and, through it, `ConditionalGaussianMixture`).
 
-See docs/superpowers/specs/2026-10-14-phase4-base-mixture-studentt-vmf-design.md
-for which methods are genuinely shared here vs. where `GaussianMixture`
-keeps its own, more specialized implementation (`fit`'s Gibbs/supervised
-dispatch, `sample`'s rich feature set, and all of `save`/`load`/
-`save_state_dict`/`load_state_dict`, none of which generalize to every
-family without either forcing Gaussian-specific features onto families
-that don't need them or redesigning `GaussianMixture`'s serialization
-format -- both judged not worth the risk for this phase).
+The class keeps a few hook points (`_compute_stats`, `_m_step`,
+`_sample_component`, `_get_param_snapshot`, ...) that a
+subclass overrides; `GaussianMixture` keeps its own, more specialized
+implementation of `fit`'s Gibbs/supervised dispatch, `sample`'s rich feature
+set, and all of `save`/`load`/`save_state_dict`/`load_state_dict`. (Design
+history: docs/superpowers/specs/2026-10-14-phase4-base-mixture-studentt-vmf-design.md,
+written when `BaseMixture` was extracted; the other mixture families it describes
+have since been removed: tgmm only provides Gaussian mixtures.)
 
-`BaseMixture.__init__` is convenience infrastructure for *new* subclasses
-(`StudentTMixture`, `VonMisesFisherMixture`): it validates and stores the
-arguments the shared methods below actually need, with defaults such that
-calling it with no arguments at all is a safe no-op beyond
-`nn.Module.__init__`. `GaussianMixture` does not call it with any
-arguments -- its own `__init__`, unchanged by this phase, remains the
-sole source of truth for its ~90-attribute configuration.
+`BaseMixture.__init__` is convenience infrastructure for subclasses: it validates
+and stores the arguments the shared methods below actually need, with defaults
+such that calling it with no arguments at all is a safe no-op beyond
+`nn.Module.__init__`. `GaussianMixture` does not call it with any arguments --
+its own `__init__` remains the sole source of truth for its ~90-attribute
+configuration.
 """
 import math
 import numbers
@@ -31,16 +29,15 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from ..stats import SufficientStats
-from . import missing as _missing
 
-_VALID_ALGORITHMS = ('em', 'cem', 'sem', 'saem')
+_VALID_ALGORITHMS = ('em', 'cem', 'sem', 'saem', 'gradient')
 _VALID_CONVERGENCE = ('relative', 'aitken')
 _VALID_SEM_ESTIMATES = ('best', 'mean')
 
 
 class BaseMixture(nn.Module, ABC):
     r"""
-    Shared scaffolding for EM-family mixture models.
+    Shared scaffolding for EM-fitted mixture models (`GaussianMixture` and the models built on it).
 
     Subclasses must implement the abstract methods below; everything else
     here is usable as-is. See the design doc for the full rationale.
@@ -103,11 +100,6 @@ class BaseMixture(nn.Module, ABC):
         components_per_class=1,
         unlabeled_weight: float = 1.0,
         label_confidence: float = 1.0,
-        noise: bool = False,
-        noise_volume='bbox',
-        noise_prior: float = 0.05,
-        noise_init=None,
-        missing: str = 'error',
         frozen_components: Sequence[int] = (),
         verbose: bool = False,
         verbose_interval: int = 10,
@@ -175,8 +167,6 @@ class BaseMixture(nn.Module, ABC):
         self.classes_ = None
         self.class_of_component_ = None
 
-        self._init_noise(noise, noise_volume, noise_prior, noise_init)
-        self._init_missing(missing)
         self._init_frozen(frozen_components)
 
         # Optional callable(X, resp_or_None), called once right after
@@ -234,7 +224,7 @@ class BaseMixture(nn.Module, ABC):
 
     def _init_frozen(self, frozen_components):
         r"""Validate (indices distinct integers in ``[0, K)``) and store `frozen_components`; then let the
-        family reject the configurations it cannot freeze (`_check_frozen_supported`)."""
+        subclass reject the configurations it cannot freeze (`_check_frozen_supported`)."""
         if frozen_components is None:
             frozen_components = ()
         try:
@@ -264,7 +254,7 @@ class BaseMixture(nn.Module, ABC):
             self._check_frozen_supported()
 
     def _check_frozen_supported(self):
-        r"""Family hook: raise `ValueError` if the current configuration cannot hold a component fixed
+        r"""Subclass hook: raise `ValueError` if the current configuration cannot hold a component fixed
         (a parameter shared across components). Called when `frozen_components` is set and at fit time."""
 
     def _frozen_mask(self) -> torch.Tensor:
@@ -284,7 +274,7 @@ class BaseMixture(nn.Module, ABC):
 
     def _m_step_frozen(self, stats: SufficientStats):
         r"""`_m_step_from_stats`, then restore the frozen components' per-component parameters (the mixing
-        weights, and the noise weight, are left as updated)."""
+        weights are left as updated)."""
         frozen = self.frozen_components
         if not frozen:
             self._m_step_from_stats(stats)
@@ -297,7 +287,7 @@ class BaseMixture(nn.Module, ABC):
 
     # ---- sample weights -------------------------------------------------
     def _feature_weights_supported(self) -> bool:
-        r"""Family hook: whether `sample_weight` of shape `(n, d)` is supported (per-feature factorisation)."""
+        r"""Subclass hook: whether `sample_weight` of shape `(n, d)` is supported (per-feature factorisation)."""
         return False
 
     def _has_priors(self) -> bool:
@@ -331,13 +321,9 @@ class BaseMixture(nn.Module, ABC):
                 raise ValueError(
                     f"per-feature sample_weight (shape (n_samples, n_features)) is not supported by this "
                     f"{type(self).__name__} configuration: the statistics must factorise per feature "
-                    "(GaussianMixture / StudentTMixture with a diagonal covariance, GaussianMixture 'spherical'). "
+                    "(GaussianMixture with a 'diag' or 'spherical' covariance). "
                     "Use sample_weight of shape (n_samples,) instead."
                 )
-            if self.noise:
-                raise NotImplementedError("per-feature sample_weight cannot be combined with noise=True.")
-            if self.missing == 'em':
-                raise NotImplementedError("per-feature sample_weight cannot be combined with missing='em'.")
             if self._has_priors():
                 raise NotImplementedError(
                     "per-feature sample_weight supports maximum likelihood only (no weight / mean / covariance priors)."
@@ -366,7 +352,7 @@ class BaseMixture(nn.Module, ABC):
 
     def _fit_stats(self, X: torch.Tensor, resp_k: torch.Tensor) -> SufficientStats:
         r"""Sufficient statistics of the current fit: row weights scale the responsibilities and the effective
-        sample count; per-feature weights are passed to the family's `_compute_stats`."""
+        sample count; per-feature weights are passed to the subclass's `_compute_stats`."""
         sw = self._fit_sw
         if sw is not None:
             resp_k = resp_k * sw.unsqueeze(1)
@@ -378,120 +364,24 @@ class BaseMixture(nn.Module, ABC):
             stats.n_samples = self._fit_n_eff
         return stats
 
-    # ===================================================================
-    # Missing values (v0.5 item 1.2). See
-    # docs/superpowers/specs/2026-10-15-v05-missing-values-design.md.
-    # With missing='error' (default) NaN input raises; with missing='em' (families
-    # that set `_supports_missing`) NaN marks missing-at-random entries. On data
-    # without NaN both settings take exactly the same code path.
-    # ===================================================================
-    _supports_missing = False
-
-    def _init_missing(self, missing):
-        r"""Validate and store `missing`; reject combinations the EM-with-missing-values path cannot serve."""
-        if missing not in ('error', 'em'):
-            raise ValueError(f"missing must be 'error' or 'em', got {missing!r}.")
-        self.missing = missing
-        if missing != 'em':
-            return
-        if not self._supports_missing:
-            raise ValueError(
-                f"missing='em' is not supported by {type(self).__name__} (it is available for GaussianMixture "
-                "and StudentTMixture)."
-            )
-        if self.noise:
-            raise NotImplementedError(
-                "missing='em' cannot be combined with noise=True: the noise density needs the volume of each "
-                "row's observed subspace, which is not supported."
-            )
-        if self.algorithm in ('em', 'cem') and self.step_size is not None:
-            raise NotImplementedError(
-                "missing='em' does not support online EM (step_size set); use batch_size alone or algorithm='saem'."
-            )
-
-    def _missing_active(self, X: torch.Tensor) -> bool:
-        r"""True if `missing='em'` and `X` actually contains NaN (otherwise the ordinary path runs)."""
-        return self.missing == 'em' and _missing.has_missing(X)
-
     def _check_nan_input(self, X: torch.Tensor):
-        r"""`missing='error'`: raise on NaN input (called at the top of every E-step and of `fit`)."""
-        if self.missing == 'em' or not torch.is_floating_point(X):
+        r"""Raise on NaN input (called at the top of every E-step and of `fit`)."""
+        if not torch.is_floating_point(X):
             return
         if bool(torch.isnan(X).any().item()):
-            hint = (
-                "pass missing='em' to treat NaN as missing-at-random values"
-                if self._supports_missing else
-                "this model does not support missing values (missing='em' is available for "
-                "GaussianMixture and StudentTMixture); impute or drop the NaN rows first"
-            )
-            raise ValueError(f"X contains NaN; {hint}.")
-
-    def _prepare_missing_fit(self, X: torch.Tensor) -> torch.Tensor:
-        r"""
-        Fit-time checks for incomplete data; returns the column-mean-imputed copy used for
-        initialisation (k-means etc. never see NaN) and for SEM re-seeding.
-        """
-        _missing.check_incomplete_rows_and_columns(X)
-        n_patterns = _missing.count_patterns(X)
-        if n_patterns > 1000:
-            warnings.warn(
-                f"X has {n_patterns} distinct missingness patterns; the E-step loops over patterns in Python, "
-                "so fitting will be slow.",
-                UserWarning,
-            )
-        return _missing.fill_columns_with_means(X)
-
-    def _missing_cov_repr(self):
-        r"""Family hook: `(kind, cov)` with `kind in {'dense', 'diag'}` (see `missing.gaussian_blocks`)."""
-        raise NotImplementedError
-
-    def _completed_rows(self, X: torch.Tensor) -> torch.Tensor:
-        r"""Per-component completed data `x_tilde`, shape `(n, K, d)`, with the *current* parameters."""
-        kind, cov = self._missing_cov_repr()
-        blocks = _missing.gaussian_blocks(X, self.means_, cov, kind, need_conditional=True)
-        return _missing.complete_rows(X, blocks, self.means_.shape[0])
-
-    def impute(self, X: torch.Tensor) -> torch.Tensor:
-        r"""
-        Replace every NaN of `X` by its posterior-weighted conditional mean
-        :math:`\sum_k \tau_{ik}\hat x_{ik}`, where :math:`\hat x_{ik}` is the conditional mean of the missing
-        block given the observed entries under component `k` (observed entries are returned unchanged).
-
-        Requires `missing='em'`.
-        """
-        if self.missing != 'em':
-            raise RuntimeError("impute requires a model constructed with missing='em'.")
-        X = X.to(self.device)
-        if X.dim() == 1:
-            X = X.unsqueeze(1)
-        if not _missing.has_missing(X):
-            return X.clone()
-        resp, _ = self._e_step(X)
-        completed = (resp.unsqueeze(-1) * self._completed_rows(X)).sum(dim=1)
-        return torch.where(torch.isnan(X), completed, X)
+            raise ValueError("X contains NaN; impute or drop the incomplete rows first.")
 
     # ===================================================================
-    # Uniform noise component (v0.5 item 1.1). See
-    # docs/superpowers/specs/2026-10-15-v05-noise-component-design.md.
-    # Inert unless `noise=True`: every hook below is a no-op / pass-through
-    # when `self.noise` is False, so default fits are bit-identical.
-    # ===================================================================
-    # Families whose noise density is a uniform over the data's bounding box
-    # (rather than e.g. over the sphere) need `noise_bounds_` at fit time.
-    _noise_uses_bbox = True
-
-    # ===================================================================
-    # Persistence helpers shared by every family's save / load / state dict
+    # Persistence helpers shared by every subclass's save / load / state dict
     # ===================================================================
     def _semisupervised_state(self) -> dict:
-        r"""Constructor arguments and fitted state that every family's `to_dict` must keep: the semi-supervised
-        options, the init-only `noise_init`, and the class bookkeeping (`classes_`, `class_of_component_`) a labeled
+        r"""Constructor arguments and fitted state that every subclass's `to_dict` must keep: the semi-supervised
+        options and the class bookkeeping (`classes_`, `class_of_component_`) a labeled
         fit produces (needed by `predict_class`)."""
         return {
             'components_per_class': self.components_per_class,
             'unlabeled_weight': self.unlabeled_weight,
             'label_confidence': self.label_confidence,
-            'noise_init': self.noise_init,
             'classes_': self.classes_,
             'class_of_component_': self.class_of_component_,
         }
@@ -503,7 +393,6 @@ class BaseMixture(nn.Module, ABC):
             'components_per_class': state.get('components_per_class', 1),
             'unlabeled_weight': state.get('unlabeled_weight', 1.0),
             'label_confidence': state.get('label_confidence', 1.0),
-            'noise_init': state.get('noise_init'),
         }
 
     def _load_semisupervised_state(self, state: dict):
@@ -512,101 +401,6 @@ class BaseMixture(nn.Module, ABC):
             setattr(self, key, value)
         self.classes_ = state.get('classes_')
         self.class_of_component_ = state.get('class_of_component_')
-
-    def _init_noise(self, noise, noise_volume, noise_prior, noise_init):
-        r"""Validate and store the noise arguments (see the module docs / spec)."""
-        if not (0.0 < float(noise_prior) < 1.0):
-            raise ValueError(f"noise_prior must be in (0, 1), got {noise_prior}.")
-        if isinstance(noise_volume, str):
-            if noise_volume != 'bbox':
-                raise ValueError(f"noise_volume must be 'bbox' or a positive float, got {noise_volume!r}.")
-        elif isinstance(noise_volume, bool) or not float(noise_volume) > 0.0:
-            raise ValueError(f"noise_volume must be 'bbox' or a positive float, got {noise_volume!r}.")
-        self.noise = bool(noise)
-        self.noise_volume = noise_volume
-        self.noise_prior = float(noise_prior)
-        self.noise_init = noise_init
-        self.noise_weight_ = None
-        self.noise_bounds_ = None
-
-    def _noise_log_volume(self) -> float:
-        r"""`log V` of the uniform noise region (bounding box or the user-supplied volume)."""
-        if not isinstance(self.noise_volume, str):
-            return math.log(float(self.noise_volume))
-        if self.noise_bounds_ is None:
-            raise RuntimeError("noise_bounds_ is not set; fit the model first.")
-        extent = (self.noise_bounds_[1] - self.noise_bounds_[0]).clamp(min=1e-12)
-        return torch.log(extent).sum().item()
-
-    def _noise_log_density(self, X: torch.Tensor) -> torch.Tensor:
-        r"""
-        Log-density of the noise component at each row of `X`, shape `(n_samples,)`.
-
-        Default (`GaussianMixture`, every GPCM code, `StudentTMixture`): the
-        constant `-log V`, with `V` the volume of the bounding box of the fit
-        data (or `noise_volume`). Families override it: `VonMisesFisherMixture`
-        uses the uniform density on the sphere; discrete/count families must
-        raise ``ValueError('noise component requires bounded continuous support')``.
-        """
-        return torch.full((X.shape[0],), -self._noise_log_volume(), dtype=X.dtype, device=X.device)
-
-    def _sample_noise(self, n: int) -> torch.Tensor:
-        r"""Draw `n` points from the noise component: uniform in the stored bounding box."""
-        if self.noise_bounds_ is None:
-            raise RuntimeError("noise_bounds_ is not set; fit the model first.")
-        lo, hi = self.noise_bounds_[0], self.noise_bounds_[1]
-        u = torch.rand(n, self.n_features, dtype=lo.dtype, device=lo.device)
-        return lo + (hi - lo) * u
-
-    def _prepare_noise(self, X: torch.Tensor) -> Optional[torch.Tensor]:
-        r"""
-        Fit-time setup for `noise=True`: store the bounding box and resolve
-        `noise_init` into a boolean mask over the rows of `X` (or `None`).
-        """
-        if self._noise_uses_bbox:
-            self.noise_bounds_ = torch.stack([X.min(dim=0).values, X.max(dim=0).values]).detach()
-        init = self.noise_init
-        if init is None:
-            return None
-        if not torch.is_tensor(init):
-            init = torch.as_tensor(init)
-        init = init.to(self.device)
-        if init.dim() != 1 or init.shape[0] != X.shape[0]:
-            raise ValueError(
-                f"noise_init must be a 1D array of length n_samples={X.shape[0]}, got shape {tuple(init.shape)}."
-            )
-        mask = init if init.dtype == torch.bool else (init == -1)
-        if bool(mask.all()):
-            raise ValueError("noise_init flags every row as noise; at least some rows must be clustered.")
-        return mask
-
-    def _init_noise_weights(self, noise_mask: Optional[torch.Tensor]):
-        r"""After `_allocate_parameters`: set `pi_0` and rescale `weights_` to sum to `1 - pi_0`."""
-        if noise_mask is not None:
-            pi0 = min(max(noise_mask.double().mean().item(), 1e-3), 0.9)
-        else:
-            pi0 = self.noise_prior
-        self.noise_weight_ = torch.tensor(pi0, dtype=self.weights_.dtype, device=self.weights_.device)
-        self.weights_ = self.weights_ * (1.0 - self.noise_weight_)
-
-    def _split_noise(self, resp: torch.Tensor):
-        r"""`(resp[:, :K], resp[:, K])` when noise is on, else `(resp, None)`."""
-        if not self.noise:
-            return resp, None
-        return resp[:, :-1], resp[:, -1]
-
-    def _check_noise_supported(self, labels=None):
-        if not self.noise:
-            return
-        if labels is not None:
-            raise NotImplementedError(
-                "noise=True does not support fit(X, labels=...): a point cannot be labelled as known "
-                "noise in v0.5 (-1 already means 'unlabelled')."
-            )
-        if self.algorithm in ('em', 'cem') and self.step_size is not None:
-            raise NotImplementedError(
-                "noise=True does not support online EM (step_size set); use algorithm='saem' or batch_size alone."
-            )
 
     # ===================================================================
     # Abstract methods -- every subclass implements these
@@ -631,7 +425,7 @@ class BaseMixture(nn.Module, ABC):
     @abstractmethod
     def _allocate_parameters(self, X: Optional[torch.Tensor] = None, set_random_state: bool = True):
         r"""Initialize `weights_`/`means_`/`covariances_` (and any other
-        family-specific parameters) before a fit. Named to match the
+        subclass-specific parameters) before a fit. Named to match the
         pre-Phase-4 `GaussianMixture` method rather than introducing a
         second, aliased name (the plan's "`_init_params`")."""
         raise NotImplementedError
@@ -647,20 +441,17 @@ class BaseMixture(nn.Module, ABC):
 
     # ===================================================================
     # Snapshotting fitted parameters, for the n_init loop and SEM's
-    # post-burn-in best/mean selection. Override to add family-specific
-    # parameters beyond weights_/means_/covariances_ (e.g. StudentTMixture's
-    # dof_) -- both _get_fit_snapshot and SEM automatically pick up any
-    # extra keys an override adds, no further changes needed anywhere else.
+    # post-burn-in best/mean selection. Override to add subclass-specific
+    # parameters beyond weights_/means_/covariances_: both _get_fit_snapshot
+    # and SEM automatically pick up any extra keys an override adds, no
+    # further changes needed anywhere else.
     # ===================================================================
     def _get_param_snapshot(self) -> dict:
-        snapshot = {
+        return {
             'weights_': self.weights_.clone(),
             'means_': self.means_.clone(),
             'covariances_': self.covariances_.clone(),
         }
-        if self.noise:
-            snapshot['noise_weight_'] = self.noise_weight_.clone()
-        return snapshot
 
     def _apply_snapshot(self, snapshot: dict):
         for key, value in snapshot.items():
@@ -684,19 +475,8 @@ class BaseMixture(nn.Module, ABC):
     # M-step
     # ===================================================================
     def _m_step(self, X: torch.Tensor, resp: torch.Tensor):
-        r"""Thin wrapper over `_compute_stats`/`_m_step_from_stats`.
-
-        With `noise=True`, `resp` has an extra last (noise) column: the K
-        components are updated from `resp[:, :K]` and `pi_0` is the mean
-        noise responsibility."""
-        resp_k, resp_noise = self._split_noise(resp)
-        self._m_step_frozen(self._fit_stats(X, resp_k))
-        if resp_noise is not None:
-            if self._fit_sw is not None:
-                noise_mass = (resp_noise.reshape(-1) * self._fit_sw).sum()
-                self.noise_weight_ = (noise_mass / self._fit_n_eff).to(self.weights_.dtype).clamp(1e-12, 1.0 - 1e-12)
-            else:
-                self.noise_weight_ = (resp_noise.sum() / resp.shape[0]).to(self.weights_.dtype).clamp(1e-12, 1.0 - 1e-12)
+        r"""Thin wrapper over `_fit_stats`/`_m_step_frozen`."""
+        self._m_step_frozen(self._fit_stats(X, resp))
 
     # ===================================================================
     # E-step, C-step, S-step
@@ -747,9 +527,6 @@ class BaseMixture(nn.Module, ABC):
         log_prob = self._component_log_prob(X)
         log_weights = torch.log(self.weights_ + 1e-20)
         log_prob = log_prob + log_weights.unsqueeze(0)
-        if self.noise:
-            noise_col = torch.log(self.noise_weight_ + 1e-20) + self._noise_log_density(X)
-            log_prob = torch.cat([log_prob, noise_col.unsqueeze(1).to(log_prob.dtype)], dim=1)
         if beta != 1.0:
             log_prob = beta * log_prob
 
@@ -832,6 +609,9 @@ class BaseMixture(nn.Module, ABC):
         if self.algorithm == 'saem':
             self._fit_single_run_saem(X, max_iter, tol, run_idx)
             return
+        if self.algorithm == 'gradient':
+            self._fit_single_run_gradient(X, max_iter, tol, run_idx)
+            return
         if self.step_size is not None:
             self._fit_single_run_online(X, max_iter, run_idx)
             return
@@ -887,10 +667,13 @@ class BaseMixture(nn.Module, ABC):
         if self.temperature is not None:
             self.annealing_schedule_ = betas_used
 
+    def _fit_single_run_gradient(self, X: torch.Tensor, max_iter: int, tol: float, run_idx: int = 0):
+        r"""Gradient EM; implemented by `GaussianMixture`."""
+        raise NotImplementedError(f"{type(self).__name__} does not implement algorithm='gradient'.")
+
     def _fit_single_run_sem(self, X: torch.Tensor, max_iter: int, run_idx: int = 0):
         r"""Stochastic EM (Celeux & Diebolt, 1985): E-step -> S-step -> M-step,
         for exactly `max_iter` sweeps (no pointwise convergence)."""
-        import warnings
         sem_burn_in = self.sem_burn_in if self.sem_burn_in is not None else max(1, max_iter // 5)
 
         ll_history = []
@@ -908,14 +691,11 @@ class BaseMixture(nn.Module, ABC):
             z_onehot = self._s_step(resp)
 
             nk = z_onehot.sum(dim=0)
-            if self.noise:
-                nk = nk[:-1]  # the noise column is never "empty" in the re-seeding sense
             empty_mask = nk < 1
             if self.frozen_components:
                 empty_mask = empty_mask & ~self._frozen_mask()
             if torch.any(empty_mask):
-                X_reseed = _missing.fill_columns_with_means(X) if self._missing_active(X) else X
-                n_empty_this_sweep = self._reseed_empty_components(X_reseed, log_prob_norm, empty_mask)
+                n_empty_this_sweep = self._reseed_empty_components(X, log_prob_norm, empty_mask)
                 n_empty_total += n_empty_this_sweep
                 warnings.warn(
                     f"[Run {run_idx + 1}] Sweep {n_iter}: {n_empty_this_sweep} component(s) "
@@ -1027,14 +807,12 @@ class BaseMixture(nn.Module, ABC):
 
     def _fit_single_run_saem(self, X: torch.Tensor, max_iter: int, tol: float, run_idx: int = 0):
         r"""SAEM (Delyon, Lavielle & Moulines, 1999): SEM blended into a running accumulator."""
-        import warnings
         n_samples = X.shape[0] if self._fit_n_eff is None else self._fit_n_eff
         gamma_fn = self._resolve_step_size_fn()
 
         prev_lower_bound = -float("inf")
         prev_prev_lower_bound = None
         running_stats = None
-        running_noise = None
 
         resp, log_prob_norm = self._e_step(X)
         self.lower_bound_ = self._mean_ll(log_prob_norm)
@@ -1042,25 +820,15 @@ class BaseMixture(nn.Module, ABC):
 
         for n_iter in range(max_iter):
             z_onehot = self._s_step(resp)
-            z_k, z_noise = self._split_noise(z_onehot)
-            batch_stats = self._fit_stats(X, z_k)
+            batch_stats = self._fit_stats(X, z_onehot)
             gamma = gamma_fn(n_iter)
-            noise_frac = None
-            if z_noise is not None:
-                noise_mass = z_noise.sum() if self._fit_sw is None else (z_noise.reshape(-1) * self._fit_sw).sum()
-                noise_frac = noise_mass / n_samples
 
             if running_stats is None:
                 running_stats = batch_stats
-                running_noise = noise_frac
             else:
                 running_stats = self._blend_stats(running_stats, batch_stats, gamma, n_samples, new_scale=1.0)
-                if z_noise is not None:
-                    running_noise = (1.0 - gamma) * running_noise + gamma * noise_frac
 
             self._m_step_frozen(running_stats)
-            if z_noise is not None:
-                self.noise_weight_ = running_noise.to(self.weights_.dtype).clamp(1e-12, 1.0 - 1e-12)
 
             if self._check_convergence(self.lower_bound_, prev_lower_bound, prev_prev_lower_bound, tol):
                 self.converged_ = True
@@ -1099,12 +867,6 @@ class BaseMixture(nn.Module, ABC):
                 "fit() on a first batch, or set weights_/means_/covariances_ "
                 "explicitly, before the first partial_fit call."
             )
-        if self.noise:
-            raise NotImplementedError(
-                "partial_fit is not supported with noise=True (online EM does not track the noise weight)."
-            )
-        if self.missing == 'em':
-            raise NotImplementedError("partial_fit is not supported with missing='em'.")
         X_batch = X_batch.to(self.device)
         if X_batch.dim() == 1:
             X_batch = X_batch.unsqueeze(1)
@@ -1153,8 +915,8 @@ class BaseMixture(nn.Module, ABC):
             Row weights of shape `(n_samples,)` (row `i` counts `w_i` times: integer weights equal
             duplicating rows, weight 0 equals dropping the row, an all-ones vector is bit-identical to
             `None`), or per-feature weights of shape `(n_samples, n_features)` for models whose statistics
-            factorise per feature (`GaussianMixture` with `'diag'`/`'spherical'` covariance and
-            `StudentTMixture` with `'diag'`; maximum likelihood only): weight 0 on entry `(i, j)` hides
+            factorise per feature (`GaussianMixture` with `'diag'`/`'spherical'` covariance;
+            maximum likelihood only): weight 0 on entry `(i, j)` hides
             feature `j` of row `i`. Not supported with `labels=...`, Gibbs mode or online EM. See
             `docs/superpowers/specs/2026-10-15-v05-frozen-sample-weight-design.md`. (default: None)
         """
@@ -1171,7 +933,6 @@ class BaseMixture(nn.Module, ABC):
             self._clear_sample_weight()
 
     def _fit_main(self, X, labels, max_iter, tol, random_state, warm_start, keep):
-        import warnings
 
         if self.frozen_components:
             self._check_frozen_supported()
@@ -1200,14 +961,6 @@ class BaseMixture(nn.Module, ABC):
             raise ValueError(f"X has {X.shape[1]} features, but expected {self.n_features}.")
 
         self._check_nan_input(X)
-        if self.missing == 'em' and labels is not None:
-            raise NotImplementedError(
-                "missing='em' does not support fit(X, labels=...) (supervised / semi-supervised fitting)."
-            )
-        X_fill = self._prepare_missing_fit(X) if self._missing_active(X) else None
-
-        self._check_noise_supported(labels)
-        noise_mask = self._prepare_noise(X) if self.noise else None
 
         # ===============================================================
         # (Semi-)supervised fitting (Phase 5): bypass the unsupervised
@@ -1257,17 +1010,10 @@ class BaseMixture(nn.Module, ABC):
                     torch.cuda.manual_seed_all(current_random_state)
 
             if not warm_start or not self.fitted_ or init_idx > 0:
-                X_init = X if noise_mask is None else X[~noise_mask]
-                if X_fill is not None:
-                    X_init = X_fill  # k-means etc. must not see NaN (column-mean imputed copy)
+                X_init = X
                 if keep is not None:  # weight-0 rows are dropped from the initialisation
-                    if X_fill is not None or noise_mask is None:
-                        X_init = X_init[keep]
-                    else:
-                        X_init = X[~noise_mask & keep]
+                    X_init = X_init[keep]
                 self._allocate_parameters(X_init, set_random_state=False)
-                if self.noise:
-                    self._init_noise_weights(noise_mask)
 
             self._fit_single_run(X, max_iter, tol, run_idx=init_idx)
 
@@ -1321,9 +1067,8 @@ class BaseMixture(nn.Module, ABC):
         shared ("tied") across *every* component, making it incompatible
         with fitting each class's component block as an independent
         sub-mixture (`_fit_supervised`'s `components_per_class > 1` path).
-        `False` by default (e.g. `VonMisesFisherMixture`, which has no
-        covariance at all); `GaussianMixture`/`StudentTMixture` override
-        this with their own `covariance_type` check.
+        `False` by default (a model without a covariance has nothing tied);
+        `GaussianMixture` overrides this with its own `covariance_type` check.
         """
         return False
 
@@ -1439,7 +1184,6 @@ class BaseMixture(nn.Module, ABC):
         block fit independently, then assembled -- tied covariance types
         unsupported in that sub-case, see `_is_tied_covariance`).
         """
-        import warnings
 
         classes, class_of_component = self._resolve_classes_and_blocks(labels)
         n_classes = classes.numel()
@@ -1560,16 +1304,11 @@ class BaseMixture(nn.Module, ABC):
         r"""
         After an M-step on down-weighted unlabeled responsibilities
         (`unlabeled_weight != 1`) the plain `n_k / n` weights sum to the *weighted* mass over `n`, not to 1.
-        Rescale `weights_` (and `noise_weight_`, when present) so that the mixing proportions sum to 1:
+        Rescale `weights_` so that the mixing proportions sum to 1:
         :math:`\pi_k = n_k / \sum_j n_j`. With a Dirichlet weight prior the same rescaling reproduces the MAP update
         :math:`(n_k + \alpha_k - 1) / (\sum_j n_j + \sum_j\alpha_j - K)`.
         """
-        total = self.weights_.sum()
-        noise_w = getattr(self, 'noise_weight_', None)
-        if self.noise and noise_w is not None:
-            total = total + noise_w
-            self.noise_weight_ = noise_w / total
-        self.weights_ = self.weights_ / total
+        self.weights_ = self.weights_ / self.weights_.sum()
 
     def _semisupervised_log_likelihood(
         self, X: torch.Tensor, is_labeled: torch.Tensor, block_mask: torch.Tensor,
@@ -1578,7 +1317,7 @@ class BaseMixture(nn.Module, ABC):
         The plan's own semi-supervised objective:
         :math:`\sum_{\text{labeled}} \log \sum_{k \in \text{block}(c_i)} \pi_k f_k(x_i)
         + \sum_{\text{unlabeled}} \log \sum_k \pi_k f_k(x_i)`, averaged over
-        samples (matching every other family's `lower_bound_` convention).
+        samples (matching the `lower_bound_` convention of the other fit paths).
         Computed directly from `_component_log_prob`, not from the clamped
         responsibilities -- clamping is a statistics-accumulation device
         for the M-step, not part of the likelihood itself.
@@ -1592,11 +1331,76 @@ class BaseMixture(nn.Module, ABC):
             ll[~is_labeled] = torch.logsumexp(log_joint[~is_labeled], dim=1)
         return ll.mean().item()
 
+    def _initialise_components_from_labels(self, X: torch.Tensor, is_labeled: torch.Tensor, label_class_idx: torch.Tensor):
+        r"""
+        Start a semi-supervised fit from the labeled rows.
+
+        A semi-supervised fit ties component `k` to the class that owns it, and the initial parameters from `init_means`
+        (k-means by default) know nothing about the labels. Without this step the k-means cluster with index `k` is forced to be
+        class `k` wherever it sits, and a few labels can leave the fit *worse* than unsupervised EM (on the four default blobs, 5%
+        labeled rows gave an adjusted Rand index of 0.57 on average against 0.82 unsupervised). Two things are done to the
+        unsupervised initial parameters:
+
+        1. the components are permuted (Hungarian assignment) so that every class block takes the initial components that
+           hold most of its labeled rows;
+        2. a class that owns a single component starts at the mean of its labeled rows, and at their covariance when there are
+           more labeled rows than features (otherwise it keeps the covariance of the unsupervised start).
+
+        Explicit `init_means`, `init_weights` or `init_covariances` tensors are in the user's component order and are left alone.
+        """
+        if any(isinstance(v, torch.Tensor) for v in (self.init_means, self.init_weights, self.init_covariances)):
+            return
+        n_comp = self.n_components
+        if n_comp < 2 or not bool(is_labeled.any()):
+            return
+        from scipy.optimize import linear_sum_assignment
+
+        with torch.no_grad():
+            resp, _ = self._e_step(X)
+        initial_component = resp.argmax(dim=1)
+        n_classes = int(self.classes_.numel())
+        counts = torch.zeros(n_classes, n_comp, dtype=torch.float64, device=X.device)
+        rows = label_class_idx[is_labeled]
+        counts.index_put_((rows, initial_component[is_labeled]), torch.ones(rows.shape[0], dtype=torch.float64, device=X.device), accumulate=True)
+        gain = counts[self.class_of_component_.to(X.device)]  # (slot, initial component): labeled rows of the slot's class that sit in that component
+        slot, source = linear_sum_assignment(-gain.cpu().numpy())
+        perm = torch.empty(n_comp, dtype=torch.long)
+        perm[torch.as_tensor(slot)] = torch.as_tensor(source)
+        perm = perm.to(self.means_.device)
+        tied = str(self.covariance_type).startswith('tied')
+        per_component_covariance = (not tied and self.covariances_ is not None and self.covariances_.dim() >= 1
+                                    and self.covariances_.shape[0] == n_comp)
+        self.means_ = self.means_[perm].clone()
+        self.weights_ = self.weights_[perm].clone()
+        if per_component_covariance:
+            self.covariances_ = self.covariances_[perm].clone()
+
+        d = X.shape[1]
+        for c in range(n_classes):
+            slots = (self.class_of_component_ == c).nonzero().flatten()
+            labeled_rows = X[is_labeled & (label_class_idx == c)]
+            if slots.numel() != 1 or labeled_rows.shape[0] == 0:
+                continue
+            k = int(slots[0])
+            self.means_[k] = labeled_rows.mean(dim=0)
+            if per_component_covariance and labeled_rows.shape[0] > d:
+                cov = torch.cov(labeled_rows.T).reshape(d, d) + self.reg_covar * torch.eye(d, dtype=X.dtype, device=X.device)
+                if self.covariances_.dim() == 3:
+                    self.covariances_[k] = cov
+                elif self.covariances_.dim() == 2:
+                    self.covariances_[k] = cov.diagonal()
+                else:
+                    self.covariances_[k] = cov.diagonal().mean()
+        for name, value in (('initial_means_', self.means_), ('initial_weights_', self.weights_)):
+            if getattr(self, name, None) is not None:
+                setattr(self, name, value.clone().detach())
+        if per_component_covariance and getattr(self, 'initial_covariances_', None) is not None:
+            self.initial_covariances_ = self.covariances_.clone().detach()
+
     def _fit_single_run_semisupervised(
         self, X: torch.Tensor, is_labeled: torch.Tensor, label_class_idx: torch.Tensor,
         max_iter: int, tol: float, run_idx: int = 0,
     ):
-        import warnings
 
         block_mask = torch.zeros(X.shape[0], self.n_components, dtype=torch.bool, device=X.device)
         if bool(is_labeled.any()):
@@ -1670,7 +1474,6 @@ class BaseMixture(nn.Module, ABC):
         M-step. See the design doc for the `algorithm`/`step_size` scope
         restriction below.
         """
-        import warnings
 
         if self.algorithm not in ('em', 'cem'):
             raise NotImplementedError(
@@ -1716,6 +1519,7 @@ class BaseMixture(nn.Module, ABC):
                     torch.cuda.manual_seed_all(current_random_state)
 
             self._allocate_parameters(X, set_random_state=False)
+            self._initialise_components_from_labels(X, is_labeled, label_class_idx)
             if self._post_mstep_hook is not None:
                 self._post_mstep_hook(X, None)
             self._fit_single_run_semisupervised(X, is_labeled, label_class_idx, max_iter, tol, run_idx=init_idx)
@@ -1755,33 +1559,21 @@ class BaseMixture(nn.Module, ABC):
     # ===================================================================
     def predict(self, X: torch.Tensor) -> torch.Tensor:
         r"""Hard cluster assignment (argmax responsibility)."""
-        import warnings
         if not self.fitted_:
             warnings.warn("Model has not been fitted. Results may be unreliable.", UserWarning)
         elif not self.converged_:
             warnings.warn("Model did not converge. Results may be unreliable.", UserWarning)
         resp, _ = self._e_step(X.to(self.device))
-        labels = torch.argmax(resp, dim=1)
-        if self.noise:
-            labels = torch.where(labels == resp.shape[1] - 1, torch.full_like(labels, -1), labels)
-        return labels
+        return torch.argmax(resp, dim=1)
 
     def predict_proba(self, X: torch.Tensor) -> torch.Tensor:
-        r"""Soft cluster assignment (responsibilities); shape `(n, K + 1)` with `noise=True`
-        (the last column is the noise responsibility, see `noise_proba`)."""
-        import warnings
+        r"""Soft cluster assignment (responsibilities), shape `(n, K)`."""
         if not self.fitted_:
             warnings.warn("Model has not been fitted. Results may be unreliable.", UserWarning)
         elif not self.converged_:
             warnings.warn("Model did not converge. Results may be unreliable.", UserWarning)
         resp, _ = self._e_step(X.to(self.device))
         return resp
-
-    def noise_proba(self, X: torch.Tensor) -> torch.Tensor:
-        r"""Posterior probability that each row of `X` is noise, shape `(n,)` (needs `noise=True`)."""
-        if not self.noise:
-            raise RuntimeError("noise_proba requires a model constructed with noise=True.")
-        return self.predict_proba(X)[:, -1]
 
     def predict_class(self, X: torch.Tensor) -> torch.Tensor:
         r"""
@@ -1810,7 +1602,6 @@ class BaseMixture(nn.Module, ABC):
 
     def score_samples(self, X: torch.Tensor) -> torch.Tensor:
         r"""Per-sample log-likelihood `log p(x_i | theta)`."""
-        import warnings
         if not self.fitted_:
             warnings.warn("Model has not been fitted. Results may be unreliable.", UserWarning)
         elif not self.converged_:
@@ -1826,7 +1617,7 @@ class BaseMixture(nn.Module, ABC):
     # Information criteria. _score_for_information_criterion and
     # _resp_for_information_criterion are overridable hooks:
     # GaussianMixture overrides both with its Gibbs-mode-aware versions;
-    # the defaults here (plain score/E-step) are correct for every family
+    # the defaults here (plain score/E-step) are correct for every subclass
     # without pruned components.
     # ===================================================================
     def _score_for_information_criterion(self, X: torch.Tensor) -> float:
@@ -1868,8 +1659,7 @@ class BaseMixture(nn.Module, ABC):
     # ===================================================================
     # Sampling: a plain shell. GaussianMixture overrides `sample` entirely
     # with its much richer implementation (confidence regions, rejection
-    # sampling, etc.); this is what StudentTMixture/VonMisesFisherMixture
-    # use.
+    # sampling, etc.).
     # ===================================================================
     def sample(self, n_samples: int = 1) -> Tuple[torch.Tensor, torch.Tensor]:
         r"""
@@ -1882,68 +1672,11 @@ class BaseMixture(nn.Module, ABC):
         samples : torch.Tensor, shape (n_samples, n_features)
         component_indices : torch.Tensor, shape (n_samples,)
         """
-        if self.noise:
-            probs = torch.cat([self.weights_, self.noise_weight_.reshape(1)])
-            component_indices = torch.multinomial(probs, n_samples, replacement=True)
-        else:
-            component_indices = torch.multinomial(self.weights_, n_samples, replacement=True)
+        component_indices = torch.multinomial(self.weights_, n_samples, replacement=True)
         samples = torch.empty(n_samples, self.n_features, dtype=self.dtype, device=self.device)
-        K = self.n_components_ or self.n_components
-        for k in range(K):
+        for k in range(self.n_components_ or self.n_components):
             mask = component_indices == k
             count = int(mask.sum().item())
             if count > 0:
                 samples[mask] = self._sample_component(k, count)
-        if self.noise:
-            noise_mask = component_indices == K
-            count = int(noise_mask.sum().item())
-            if count > 0:
-                samples[noise_mask] = self._sample_noise(count).to(samples.dtype)
-            component_indices = torch.where(noise_mask, torch.full_like(component_indices, -1), component_indices)
         return samples, component_indices
-
-    # ===================================================================
-    # Generic GEM step: an autograd-based update for a parameter that has
-    # no closed form, accepted only if it improves the objective. Lives
-    # here (rather than duplicated per-family) so any family -- or a
-    # future GenericMixture -- can use it without re-deriving the
-    # LBFGS-and-accept-on-improvement pattern Phase 3's GPCM orientation
-    # optimization already established.
-    # ===================================================================
-    @staticmethod
-    def _gem_step(
-        objective: Callable[[], torch.Tensor], params, n_steps: int = 20,
-    ) -> bool:
-        r"""
-        Minimize `objective()` (a closure reading the current values of
-        `params`, a list of `torch.nn.Parameter`) via up to `n_steps`
-        `torch.optim.LBFGS` steps. Accepts the update only if `objective()`
-        strictly decreased; otherwise the parameters are restored to their
-        pre-call values.
-
-        Returns
-        -------
-        bool
-            Whether the step was accepted.
-        """
-        with torch.no_grad():
-            initial = objective().item()
-            initial_values = [p.detach().clone() for p in params]
-
-        optimizer = torch.optim.LBFGS(params, max_iter=n_steps, line_search_fn='strong_wolfe')
-
-        def closure():
-            optimizer.zero_grad()
-            loss = objective()
-            loss.backward()
-            return loss
-
-        optimizer.step(closure)
-
-        with torch.no_grad():
-            final = objective().item()
-            if final < initial:
-                return True
-            for p, v in zip(params, initial_values):
-                p.copy_(v)
-            return False

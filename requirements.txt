@@ -9,7 +9,6 @@ scipy>=1.10.1       # Required for metrics and some initialization methods
 scikit-learn>=1.2.2 # Required comparison with sklearn GMM
 
 # Example/notebook dependencies (optional, for running examples)
-tqdm
 pandas
 
 # Documentation dependencies
@@ -21,4 +20,3 @@ pymdown-extensions>=10.0
 
 # Testing dependencies
 pytest>=7.0.0
-mpmath>=1.3.0       # Reference Bessel function values for VonMisesFisherMixture tests

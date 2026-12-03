@@ -5,7 +5,6 @@ docs/superpowers/specs/2026-10-14-phase3-gpcm-covariance-models-design.md.
 import json
 import math
 import os
-import warnings
 
 import pytest
 import torch

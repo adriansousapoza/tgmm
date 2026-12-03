@@ -2,12 +2,11 @@
 Phase 5 (v0.4 roadmap): semi-supervised and positive-unlabeled fitting. See
 docs/superpowers/specs/2026-10-14-phase5-semi-supervised-pu-design.md.
 """
-import math
 
 import pytest
 import torch
 
-from tgmm import GaussianMixture, PositiveUnlabeledMixture, StudentTMixture, VonMisesFisherMixture
+from tgmm import GaussianMixture, PositiveUnlabeledMixture
 from tgmm.metrics import ClusteringMetrics
 
 
@@ -118,17 +117,6 @@ class TestSupervisedFit:
         with pytest.warns(UserWarning, match="too few samples"):
             gmm.fit(X_sparse, labels=labels_sparse)
 
-    def test_other_families_support_supervised_fit(self):
-        X, labels = _two_blobs(9, sep=12.0)
-        stm = StudentTMixture(n_components=2, random_state=0)
-        stm.fit(X, labels=labels)
-        assert torch.equal(stm.predict_class(X), labels)
-
-        Xn = X / X.norm(dim=1, keepdim=True)
-        vmf = VonMisesFisherMixture(n_components=2, random_state=0)
-        vmf.fit(Xn, labels=labels)
-        assert vmf.classes_ is not None
-
 
 # ===========================================================================
 # 5.1: semi-supervised EM (some -1)
@@ -216,19 +204,6 @@ class TestSemiSupervisedFit:
         with pytest.raises(NotImplementedError):
             GaussianMixture(n_components=2, random_state=0, **kwargs).fit(X, labels=labels)
 
-    def test_other_families_support_semisupervised_fit(self):
-        X, true_labels = _two_blobs(22, n_per=150, sep=8.0, scale=1.2)
-        labels, _ = _partial_labels(true_labels, 0.2, seed=23)
-
-        stm = StudentTMixture(n_components=2, random_state=0, max_iter=50)
-        stm.fit(X, labels=labels)
-        assert ClusteringMetrics.adjusted_rand_score(true_labels, stm.predict(X)) > 0.8
-
-        Xn = X / X.norm(dim=1, keepdim=True)
-        vmf = VonMisesFisherMixture(n_components=2, random_state=0, max_iter=50)
-        vmf.fit(Xn, labels=labels)
-        assert ClusteringMetrics.adjusted_rand_score(true_labels, vmf.predict(Xn)) > 0.7
-
 
 # ===========================================================================
 # 5.2: PositiveUnlabeledMixture
@@ -262,10 +237,8 @@ class TestPositiveUnlabeledMixture:
     def test_constructor_validation(self):
         with pytest.raises(NotImplementedError):
             PositiveUnlabeledMixture(n_components_negative=None)
-        with pytest.raises(ValueError, match="anchor='prior'"):
-            PositiveUnlabeledMixture(family='student_t', anchor='prior')
-        with pytest.raises(ValueError, match="family"):
-            PositiveUnlabeledMixture(family='bogus')
+        with pytest.raises(TypeError, match="no longer takes `family`"):
+            PositiveUnlabeledMixture(family='gaussian')
         with pytest.raises(ValueError, match="anchor"):
             PositiveUnlabeledMixture(anchor='bogus')
         with pytest.raises(ValueError, match="set internally"):
@@ -277,7 +250,7 @@ class TestPositiveUnlabeledMixture:
     def test_class_prior_and_f1_gaussian(self, anchor):
         X, true_positive, positive_mask, pi_true = _pu_data(0)
         pu = PositiveUnlabeledMixture(
-            n_components_positive=1, n_components_negative=1, family='gaussian',
+            n_components_positive=1, n_components_negative=1,
             anchor=anchor, random_state=0, max_iter=100,
         )
         pu.fit(X, positive_mask)
@@ -288,26 +261,13 @@ class TestPositiveUnlabeledMixture:
     def test_free_anchor_runs_and_documents_no_guarantee(self):
         X, true_positive, positive_mask, pi_true = _pu_data(1)
         pu = PositiveUnlabeledMixture(
-            n_components_positive=1, n_components_negative=1, family='gaussian',
+            n_components_positive=1, n_components_negative=1,
             anchor='free', random_state=0, max_iter=100,
         )
         pu.fit(X, positive_mask)
         # Only check it runs and produces a probability in [0, 1] -- 'free'
         # has no identifiability guarantee on overlapping data (see design doc).
         assert 0.0 <= pu.class_prior_ <= 1.0
-
-    @pytest.mark.parametrize("family,anchor", [('student_t', 'fixed'), ('student_t', 'free'), ('vmf', 'fixed'), ('vmf', 'free')])
-    def test_other_families(self, family, anchor):
-        X, true_positive, positive_mask, pi_true = _pu_data(2, d=8)
-        if family == 'vmf':
-            X = X / X.norm(dim=1, keepdim=True)
-        pu = PositiveUnlabeledMixture(
-            n_components_positive=1, n_components_negative=1, family=family,
-            anchor=anchor, random_state=0, max_iter=100,
-        )
-        pu.fit(X, positive_mask)
-        f1 = _f1_positive(pu.predict_positive(X), true_positive)
-        assert f1 > 0.85
 
     def test_predict_proba_positive_in_unit_interval(self):
         X, true_positive, positive_mask, _ = _pu_data(3)
@@ -342,3 +302,78 @@ class TestPositiveUnlabeledMixture:
         # The positive block's mean should be close to the labeled positives' mean.
         pos_mean = X[positive_mask].mean(dim=0)
         assert torch.allclose(pu.model_.means_[-1], pos_mean, atol=2.0)
+
+
+# ===========================================================================
+# The initial components are matched to the classes through the labeled rows
+# ===========================================================================
+def _four_blobs(seed=0):
+    from tgmm import generate_gmm_data
+    centers = [torch.tensor([0.0, 2.0]), torch.tensor([2.0, -2.0]), torch.tensor([0.0, 0.0]), torch.tensor([2.0, 2.0])]
+    covs = [torch.eye(2), 0.25 * torch.eye(2), torch.tensor([[4.0, 0.0], [0.0, 0.25]]), torch.tensor([[0.29, 1.1], [1.1, 4.25]])]
+    return generate_gmm_data([c.numpy() for c in centers], [c.numpy() for c in covs], [800, 200, 1000, 1000], device='cpu', random_state=seed)
+
+
+class TestInitialComponentsMatchTheClasses:
+    def test_a_few_labels_do_not_make_the_default_fit_worse_than_unsupervised_em(self):
+        # Before the match, k-means cluster k was forced to be class k wherever it sat: with 5% labeled rows the adjusted Rand index
+        # was 0.57 on average (as low as 0.24) over the k-means seeds, against 0.82 unsupervised.
+        X, y = _four_blobs()
+        aris = []
+        for seed in range(6):
+            labels, _ = _partial_labels(y, 0.05, 100 + seed)
+            gmm = GaussianMixture(n_components=4, random_state=seed).fit(X, labels=labels)
+            aris.append(ClusteringMetrics.adjusted_rand_score(y, gmm.predict_class(X)))
+        assert min(aris) > 0.78, aris
+
+    def test_the_initial_means_follow_the_labeled_rows(self):
+        # three well-separated blobs: whatever order k-means finds them in, component k must start on the blob that class k labels
+        gen = torch.Generator().manual_seed(0)
+        centers = torch.tensor([[0.0, 0.0], [12.0, 0.0], [0.0, 12.0]])
+        X = torch.cat([torch.randn(200, 2, generator=gen) + c for c in centers])
+        y = torch.arange(3).repeat_interleave(200)
+        labels, _ = _partial_labels(y, 0.05, 1)
+        checked = 0
+        for seed in range(8):
+            gmm = GaussianMixture(n_components=3, random_state=seed, max_iter=1).fit(X, labels=labels)
+            if not all(float((gmm.initial_means_ - c).norm(dim=1).min()) < 2.0 for c in centers):
+                continue  # k-means itself merged two blobs for this seed: nothing to match
+            checked += 1
+            for k in range(3):
+                assert int((gmm.initial_means_ - centers[k]).norm(dim=1).argmin()) == k, seed
+        assert checked >= 4
+
+    def test_explicit_initial_tensors_keep_the_users_component_order(self):
+        X, y = _four_blobs()
+        labels, _ = _partial_labels(y, 0.1, 3)
+        means = torch.tensor([[5.0, 5.0], [-5.0, 5.0], [-5.0, -5.0], [5.0, -5.0]])
+        gmm = GaussianMixture(n_components=4, init_means=means, random_state=0, max_iter=1).fit(X, labels=labels)
+        assert torch.allclose(gmm.initial_means_.double(), means.double())
+
+    def test_a_class_with_two_components_takes_two_initial_components(self):
+        # classes A (one blob), B (two blobs, two components) and C (one blob), four well-separated blobs on a line
+        gen = torch.Generator().manual_seed(0)
+        centers = torch.tensor([[0.0, 0.0], [12.0, 0.0], [24.0, 0.0], [36.0, 0.0]])
+        X = torch.cat([torch.randn(150, 2, generator=gen) + c for c in centers])
+        y = torch.tensor([0, 1, 1, 2]).repeat_interleave(150)
+        labels, _ = _partial_labels(y, 0.08, 2)
+        checked = 0
+        for seed in range(8):
+            gmm = GaussianMixture(n_components=4, components_per_class={0: 1, 1: 2, 2: 1}, random_state=seed, max_iter=1).fit(X, labels=labels)
+            assert gmm.class_of_component_.tolist() == [0, 1, 1, 2]
+            if not all(float((gmm.initial_means_ - c).norm(dim=1).min()) < 2.0 for c in centers):
+                continue  # k-means itself merged two blobs for this seed
+            checked += 1
+            nearest = [int((centers - m).norm(dim=1).argmin()) for m in gmm.initial_means_]
+            assert nearest[0] == 0 and nearest[3] == 3 and sorted(nearest[1:3]) == [1, 2], (seed, nearest)
+        assert checked >= 3
+
+    def test_a_class_with_one_component_starts_at_the_mean_of_its_labeled_rows(self):
+        X, y = _four_blobs()
+        labels, _ = _partial_labels(y, 0.1, 3)
+        gmm = GaussianMixture(n_components=4, random_state=2, max_iter=1).fit(X, labels=labels)
+        for k in range(4):
+            assert torch.allclose(gmm.initial_means_[k].double(), X[labels == k].double().mean(0), atol=1e-5)
+        # the covariance of a class with more labeled rows than features is the covariance of those rows (plus reg_covar)
+        expected = torch.cov(X[labels == 0].double().T) + gmm.reg_covar * torch.eye(2, dtype=torch.float64)
+        assert torch.allclose(gmm.initial_covariances_[0].double(), expected, atol=1e-4)

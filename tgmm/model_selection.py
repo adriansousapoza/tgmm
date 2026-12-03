@@ -3,7 +3,7 @@ Model selection sweeps for `GaussianMixture`: fit a grid of
 (n_components, covariance_type) combinations and compare them by BIC, AIC,
 or ICL.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .gmm import GaussianMixture

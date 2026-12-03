@@ -7,7 +7,7 @@ a non-interactive matplotlib backend and a 180 s timeout, and asserts exit code 
 Slow, so excluded from the default run (``addopts = -m "not notebooks"`` in pytest.ini)::
 
     pytest -m notebooks                       # all notebooks
-    pytest -m notebooks -k 01_gmm             # one notebook
+    pytest -m notebooks -k 01_introduction             # one notebook
 """
 import os
 import subprocess
@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-NOTEBOOKS = sorted((REPO / "notebooks").glob("[0-9][0-9]_*.py"))
+NOTEBOOKS = sorted([*(REPO / "notebooks").glob("[0-9][0-9]_*.py"), *(REPO / "notebooks").glob("a[0-9]_*.py")])  # tutorials and appendices
 TIMEOUT_SECONDS = 180
 
 pytestmark = pytest.mark.notebooks

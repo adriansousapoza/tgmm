@@ -45,7 +45,7 @@ jobs:
           pip install -e . -r docs/requirements.txt pytest
 
       - name: marimo check
-        run: marimo check notebooks/
+        run: marimo check --ignore-scripts notebooks/
 
       - name: Run every notebook (TGMM_DOCS_FAST=1, 180 s each)
         run: python -m pytest -m notebooks tests/test_notebooks.py -v
@@ -76,7 +76,7 @@ jobs:
       - name: Execute and export the notebooks to .ipynb (with outputs)
         run: |
           mkdir -p docs/notebooks
-          for nb in notebooks/[0-9][0-9]_*.py; do
+          for nb in notebooks/[0-9][0-9]_*.py notebooks/a[0-9]_*.py; do
             echo "::group::$nb"
             marimo export ipynb "$nb" -o "docs/notebooks/$(basename "${nb%.py}").ipynb" \
                 --include-outputs --sort top-down

@@ -1,6 +1,4 @@
 import torch
-from torch import nn
-import torch.nn.functional as F
 from torch.distributions import MultivariateNormal
 from typing import Callable, Optional, Sequence, Tuple, Union
 import dataclasses
@@ -9,9 +7,8 @@ import math
 from .gmm_init import GMMInitializer
 from .stats import SufficientStats
 from .constraints import water_fill_weights, box_qp_coordinate_ascent, clip_eigenvalues
-from .covariance.gpcm import mstep_gpcm, GPCMResult
+from .covariance.gpcm import mstep_gpcm
 from .mixtures.base import BaseMixture
-from .mixtures import missing as _missing
 from .mixtures.conditional import ConditionalGaussianMixture, _validate_dims
 from scipy.stats import chi2
 
@@ -31,6 +28,8 @@ _MCLUST_TO_TGMM_NAME = {
 }
 _TGMM_NAME_TO_MCLUST = {v: k for k, v in _MCLUST_TO_TGMM_NAME.items()}
 _NEW_GPCM_CODES = ('VEI', 'EVI', 'VEE', 'EVE', 'EEV', 'VVE', 'VEV', 'EVV')
+from ._gradient_em import (SUPPORTED_COVARIANCE_TYPES as _GRADIENT_COVARIANCE_TYPES, resolve_optimizer as _resolve_optimizer,
+                           to_constrained as _to_constrained, to_unconstrained as _to_unconstrained)
 _ALL_MCLUST_CODES = tuple(_MCLUST_TO_TGMM_NAME.keys()) + _NEW_GPCM_CODES
 
 
@@ -156,8 +155,11 @@ class GaussianMixture(BaseMixture):
         via `n_empty_components_`); or 'saem' (Stochastic Approximation EM,
         Delyon, Lavielle & Moulines 1999 -- SEM with a `step_size`-weighted
         running-statistics blend across iterations, which *does* converge
-        pointwise, unlike plain SEM). Gibbs mode (`n_components=None`) only
-        supports `'em'`. (default: 'em')
+        pointwise, unlike plain SEM); or 'gradient' (gradient EM -- the
+        M-step is replaced by `inner_steps` steps of a `torch.optim`
+        optimiser on the expected complete-data log-likelihood with the
+        responsibilities held fixed; see `optimizer`). Gibbs mode
+        (`n_components=None`) only supports `'em'`. (default: 'em')
     cem : bool, optional
         Deprecated; use `algorithm='cem'` instead. If True, raises a
         `DeprecationWarning` and is treated as `algorithm='cem'`. Passing
@@ -223,6 +225,35 @@ class GaussianMixture(BaseMixture):
         semi-definite). Averaging assumes no label switching across
         sweeps -- when `K` may be overspecified, prefer `'best'`.
         (default: 'best')
+    optimizer : str, type or callable, optional
+        `algorithm='gradient'` only: the `torch.optim` optimiser that
+        takes the gradient steps. A name (case-insensitive: `'sgd'`,
+        `'adam'`, `'adamw'`, `'rmsprop'`, `'adagrad'`, `'lbfgs'`, ...), a
+        `torch.optim.Optimizer` subclass (built as `cls(params, lr=lr,
+        **optimizer_kwargs)`), or a callable `params -> optimizer` that
+        sets the learning rate and everything else itself; it receives the
+        list `[weight logits, means, covariance parameters]` (in that
+        order), for instance to give the logits their own learning rate.
+        (default: 'adam')
+    lr : float, optional
+        `algorithm='gradient'` only: learning rate passed to the
+        optimiser. The objective is the *mean* over the points of the
+        expected complete-data log-likelihood, so a good value does not
+        grow with `n_samples`. (default: 0.05)
+    optimizer_kwargs : dict or None, optional
+        `algorithm='gradient'` only: extra keyword arguments for the
+        optimiser (for example `{'momentum': 0.9}` for `'sgd'`). (default:
+        None)
+    inner_steps : int, optional
+        `algorithm='gradient'` only: optimiser steps per E-step, all on the
+        same responsibilities. 1 is gradient EM; more steps move towards
+        the full M-step (a generalised EM, Dempster et al., 1977). The
+        parametrisation is unconstrained (softmax weights, Cholesky or
+        log-variance covariances plus `reg_covar`), so every step is a
+        valid mixture. Supported for the six classic `covariance_type`
+        values; priors, weight/mean/covariance constraints, frozen
+        components and sample weights are not supported
+        and raise. (default: 1)
     weight_concentration_prior : torch.Tensor or None, optional
         Dirichlet concentration prior for the mixture weights (MAP estimation).
         Shape: (n_components,) or scalar to broadcast. (default: None)
@@ -248,7 +279,10 @@ class GaussianMixture(BaseMixture):
         Gibbs mode, unbounded variant only (`max_components=None`):
         number of initial sweeps excluded when recording
         `n_components_history_` (the per-sweep active-component-count
-        trace). Does **not** affect the fitted `weights_`/`means_`/
+        trace: the tables whose expected point count exceeds
+        `weight_threshold`, the rule `n_components_` applies to the final
+        sweep; with `weight_threshold` at a fraction of `n_samples` it is
+        the number of *large* tables per sweep). Does **not** affect the fitted `weights_`/`means_`/
         `covariances_` themselves -- those are always taken from the
         final sweep regardless of `burn_in`, in both truncated and
         unbounded Gibbs mode. Ignored entirely in truncated Gibbs mode
@@ -264,61 +298,40 @@ class GaussianMixture(BaseMixture):
     init_k : int or None, optional
         Gibbs mode only: number of components to seed the sampler with.
         Ignored in EM mode. (default: None)
-    noise : bool, optional
-        Add a uniform **noise component** (Banfield & Raftery, 1993): a parameter-free
-        extra mixture component with density `1 / V`. Responsibilities then have shape
-        `(n_samples, n_components + 1)` (last column = noise), `predict` returns `-1` for
-        points the noise component explains best, and `weights_` holds the component
-        weights, which sum to `1 - noise_weight_`. Not supported with Gibbs mode,
-        `labels=`, online EM / `partial_fit`, `weight_concentration_prior` or constrained
-        `sample`. (default: False)
-    noise_volume : 'bbox' or float, optional
-        Volume `V` of the noise region: the bounding box of the fit data, or a user-supplied
-        hypervolume. Ignored by `VonMisesFisherMixture` (uniform on the sphere). (default: 'bbox')
-    noise_prior : float, optional
-        Initial noise weight `pi_0`, in `(0, 1)`. (default: 0.05)
-    noise_init : array-like, optional
-        Per-sample initial noise indicator: a bool mask (`True` = noise) or cluster labels
-        with `-1` = noise (e.g. `HDBSCAN(...).labels_`). Overrides `noise_prior`; the initial
-        parameters are computed from the unflagged rows. (default: None)
     frozen_components : sequence of int, optional
         Indices of components whose `means_` / `covariances_` are held at their *initial* values for the
         whole fit (set them with tensor `init_means` / `init_covariances`, or `warm_start`); their mixing
         weights still update, and priors never shrink them. Not available for the tied covariance types or
         the 8 GPCM codes without a classic name (a factor is shared across components) and not in Gibbs
         mode. (default: ())
-    weight_bounds : tuple (lo, hi), optional
-        Each a scalar or a `(n_components,)` tensor: the mixing weights are kept in `[lo_k, hi_k]` (and sum to 1).
-        The M-step solves the constrained maximisation exactly (water-filling). Requires `sum(lo) <= 1 <= sum(hi)`.
+    weight_bounds, mean_bounds, covariance_bounds : bound specification, optional
+        Lower and/or upper bounds, or a fixed value, for the mixing weights, the component means and the covariances.
+        A bound specification is `(lower, upper)` with `None` (or `-inf` / `inf`) for a side that is left open, or a dict:
+        `{'lower': lo}` (lower bound only), `{'upper': hi}`, `{'lower': lo, 'upper': hi}`, or `{'fixed': value}` (the same
+        as `lower = upper = value`; it cannot be combined with the other keys). Every entry can be given per component,
+        so each component has its own bounds:
+
+        - `weight_bounds`: scalars or `(n_components,)` tensors; the weights stay in `[lower_k, upper_k]` and sum to 1
+          (`sum(lower) <= 1 <= sum(upper)`). The M-step solves the constrained maximisation exactly (water-filling).
+          `{'fixed': w}` holds the weights at `w` (`(n_components,)`, summing to 1).
+        - `mean_bounds`: scalars, `(n_features,)` (the same box for every component) or `(n_components, n_features)`
+          tensors (a box per component). Exact clipping for the diagonal and spherical covariance types, an ECM
+          coordinate-ascent step for the others. `{'fixed': m}` pins the means at `m`.
+        - `covariance_bounds`: bounds on the *variances* (`'diag'`, `'spherical'`, `'tied_diag'`, `'tied_spherical'`) or on
+          the *eigenvalues* of each covariance (`'full'`, `'tied_full'`); scalars or `(n_components,)` tensors (scalars for
+          the tied types), `lower >= 0`. Applied after `reg_covar` is added, so `lower` is a hard floor.
+          `{'fixed': v}` pins the variances (the eigenvalues, so `v * I` for `'full'`) at `v`; to hold a covariance
+          *matrix* at a given value use `frozen_covariances`. Not available for the 8 GPCM codes without a classic name.
+
         (default: None)
     fixed_weights : torch.Tensor, shape (n_components,), optional
-        Hold the mixing weights at these values (positive, summing to 1). Cannot be combined with `weight_bounds`.
-        (default: None)
-    mean_bounds : tuple (lo, hi), optional
-        Box constraint on every component mean; each bound is a scalar, a `(n_features,)` or a
-        `(n_components, n_features)` tensor (`-inf` / `inf` for a one-sided bound). Exact clipping for the
-        diagonal and spherical covariance types, an ECM coordinate-ascent step for the others. (default: None)
-    covariance_bounds : tuple (lo, hi), optional
-        Bounds on the *variances*: the variances themselves for `'diag'`, `'spherical'`, `'tied_diag'` and
-        `'tied_spherical'`, the *eigenvalues* of each covariance for `'full'` and `'tied_full'`. Scalars or
-        `(n_components,)` tensors (scalars for the tied types); `lo >= 0`. Applied after `reg_covar` is added, so `lo`
-        is a hard floor. Not available for the 8 GPCM codes without a classic name. (default: None)
+        Deprecated: use `weight_bounds={'fixed': weights}`. (default: None)
     frozen_means : sequence of int, optional
         Components whose *mean* is held at its initial value (`init_means` must be a tensor); their covariance is
         still estimated, from the scatter about the fixed mean. (default: ())
     frozen_covariances : sequence of int, optional
         Components whose *covariance* is held at its initial value (`init_covariances` must be a tensor); not
         available for the tied types and the 8 GPCM-only codes. (default: ())
-    missing : {'error', 'em'}, optional
-        How `NaN` entries of `X` are handled. `'error'` (default): `NaN` raises `ValueError`.
-        `'em'`: `NaN` marks missing-at-random values and the likelihood of the *observed* entries
-        is maximised by EM (rows are grouped by missingness pattern; the E-step uses the marginal
-        `N(x_o; mu_o, Sigma_oo)` and the M-step statistics use the conditional mean/covariance of
-        the missing block). Works for every covariance type, `algorithm` in
-        `{'em', 'cem', 'sem', 'saem'}`, `temperature` and `batch_size`; `predict`, `predict_proba`,
-        `score_samples`, `score`, `bic`/`aic`/`icl` accept incomplete rows and `impute(X)` fills
-        them in. Not supported with `noise=True`, Gibbs mode, `labels=`, online EM / `partial_fit`.
-        On data without `NaN` the result is identical to `'error'`. (default: 'error')
     verbose : bool, optional
         If True, print progress during EM iterations. (default: False)
     verbose_interval : int, optional
@@ -450,21 +463,16 @@ class GaussianMixture(BaseMixture):
         step_size: Optional[Union[float, str, Callable[[int], float]]] = None,
         sem_burn_in: Optional[int] = None,
         sem_estimate: str = 'best',
+        optimizer: Union[str, type, Callable] = 'adam',
+        lr: float = 0.05,
+        optimizer_kwargs: Optional[dict] = None,
+        inner_steps: int = 1,
 
         # Semi-supervised / positive-unlabeled fitting (Phase 5; see fit()'s
         # labels= parameter)
         components_per_class: Union[int, dict] = 1,
         unlabeled_weight: float = 1.0,
         label_confidence: float = 1.0,
-
-        # Uniform noise component (v0.5 item 1.1; see BaseMixture._init_noise)
-        noise: bool = False,
-        noise_volume: Union[str, float] = 'bbox',
-        noise_prior: float = 0.05,
-        noise_init=None,
-
-        # Missing values (v0.5 item 1.2; see BaseMixture._init_missing)
-        missing: str = 'error',
 
         # Frozen components (v0.5 item 1.4; see BaseMixture._init_frozen)
         frozen_components: Sequence[int] = (),
@@ -489,21 +497,27 @@ class GaussianMixture(BaseMixture):
         device: str = None,
 
         # Fixed values and bounds (see _init_constraints; docs/superpowers/specs/2026-10-21-gmm-constraints-design.md)
-        weight_bounds: Optional[Tuple] = None,
+        weight_bounds: Optional[Union[Tuple, dict]] = None,
         fixed_weights: Optional[torch.Tensor] = None,
-        mean_bounds: Optional[Tuple] = None,
-        covariance_bounds: Optional[Tuple] = None,
+        mean_bounds: Optional[Union[Tuple, dict]] = None,
+        covariance_bounds: Optional[Union[Tuple, dict]] = None,
         frozen_means: Sequence[int] = (),
         frozen_covariances: Sequence[int] = (),
 
         **kwargs  # Catch deprecated parameters
     ):
         super().__init__()
-        if n_components is None and (weight_bounds is not None or fixed_weights is not None
+        if fixed_weights is not None:
+            warnings.warn("fixed_weights is deprecated: use weight_bounds={'fixed': weights}.", DeprecationWarning, stacklevel=2)
+            if weight_bounds is not None:
+                raise ValueError("fixed_weights and weight_bounds cannot be used both at once; use "
+                                 "weight_bounds={'fixed': weights} to pin the weights.")
+            weight_bounds = {'fixed': fixed_weights}
+        if n_components is None and (weight_bounds is not None
                                      or mean_bounds is not None or covariance_bounds is not None
                                      or frozen_means or frozen_covariances):
             raise NotImplementedError(
-                "fixed values and bounds (weight_bounds, fixed_weights, mean_bounds, covariance_bounds, "
+                "fixed values and bounds (weight_bounds, mean_bounds, covariance_bounds, "
                 "frozen_means, frozen_covariances) are not supported in Gibbs mode (n_components=None)."
             )
         
@@ -597,7 +611,7 @@ class GaussianMixture(BaseMixture):
         # ===================================================================
         # 6. Store algorithm options
         # ===================================================================
-        valid_algorithms = ('em', 'cem', 'sem', 'saem')
+        valid_algorithms = ('em', 'cem', 'sem', 'saem', 'gradient')
         if cem:
             warnings.warn(
                 "cem=True is deprecated; use algorithm='cem' instead.",
@@ -656,6 +670,17 @@ class GaussianMixture(BaseMixture):
             raise ValueError(f"sem_estimate must be one of {valid_sem_estimates}, got {sem_estimate!r}")
         self.sem_estimate = sem_estimate
 
+        # gradient EM (algorithm='gradient'): validated here whatever the algorithm, so a typo fails early
+        _resolve_optimizer(optimizer)
+        if not (isinstance(lr, (int, float)) and lr > 0):
+            raise ValueError(f"lr must be a positive number, got {lr!r}.")
+        if not (isinstance(inner_steps, int) and inner_steps >= 1):
+            raise ValueError(f"inner_steps must be an integer >= 1, got {inner_steps!r}.")
+        self.optimizer = optimizer
+        self.lr = float(lr)
+        self.optimizer_kwargs = dict(optimizer_kwargs or {})
+        self.inner_steps = inner_steps
+
         if not isinstance(components_per_class, (int, dict)):
             raise TypeError(f"components_per_class must be an int or dict, got {type(components_per_class)}")
         if isinstance(components_per_class, int) and components_per_class <= 0:
@@ -670,25 +695,10 @@ class GaussianMixture(BaseMixture):
             raise ValueError(f"label_confidence must be in [0, 1], got {label_confidence}.")
         self.label_confidence = label_confidence
 
-        self._init_noise(noise, noise_volume, noise_prior, noise_init)
-        if missing == 'em' and n_components is None:
-            raise NotImplementedError(
-                "missing='em' is not supported in Gibbs mode (n_components=None); use a fixed n_components."
-            )
-        self._init_missing(missing)
         self._init_frozen(frozen_components)
         self.__dict__['_frozen_ready'] = True
         if self.frozen_components:
             self._check_frozen_supported()
-        if self.noise and n_components is None:
-            raise NotImplementedError(
-                "noise=True is not supported in Gibbs mode (n_components=None); use a fixed n_components."
-            )
-        if self.noise and weight_concentration_prior is not None:
-            raise ValueError(
-                "noise=True cannot be combined with weight_concentration_prior: a Dirichlet prior over the "
-                "K component weights has no counterpart once the noise weight is part of the mixture."
-            )
 
         self.classes_ = None
         self.class_of_component_ = None
@@ -701,6 +711,14 @@ class GaussianMixture(BaseMixture):
         self.burn_in = burn_in
         self.weight_threshold = weight_threshold if weight_threshold is not None else 1.0
         self.init_k = init_k
+        # Optional callable(event, **info) that the *unbounded* Gibbs sampler calls (never the truncated one), without changing what it draws.
+        # Not user-facing API: it exists so that scripts/make_assets/make_dpgmm_videos.py can record the sampler with the library's own numbers.
+        #   'init'  -- before the first sweep: z (labels, tables are keyed by an integer id) and stats (id -> [n_k, sum_x_k, stat2_k])
+        #   'point' -- after every re-seated point: sweep, i, ids (existing tables, in the order of log_probs), log_probs (one per
+        #              existing table, then one for a new table), choice (index into log_probs), z, stats
+        #   'sweep' -- after every sweep: sweep, z, stats
+        # `z` and `stats` are the live objects (copy what you keep).
+        self._gibbs_hook = None
 
         # ===================================================================
         # 7. Configure device
@@ -800,8 +818,7 @@ class GaussianMixture(BaseMixture):
                 degrees_of_freedom_prior
             )
 
-        self._init_constraints(weight_bounds, fixed_weights, mean_bounds, covariance_bounds,
-                               frozen_means, frozen_covariances)
+        self._init_constraints(weight_bounds, mean_bounds, covariance_bounds, frozen_means, frozen_covariances)
 
         # ===================================================================
         # 10. Initialize model state variables
@@ -828,6 +845,30 @@ class GaussianMixture(BaseMixture):
         self.shape_ = None
         self.orientation_ = None
         self._gpcm_state_ = None
+
+        if self.algorithm == 'gradient':
+            self._check_gradient_supported()
+
+    def _check_gradient_supported(self):
+        r"""`algorithm='gradient'` optimises an unconstrained parametrisation of the plain maximum-likelihood objective:
+        refuse every option that would be silently ignored."""
+        if self.covariance_type not in _GRADIENT_COVARIANCE_TYPES:
+            raise NotImplementedError(
+                f"algorithm='gradient' supports covariance_type in {_GRADIENT_COVARIANCE_TYPES}, got "
+                f"{self.covariance_type!r}: the GPCM models constrain the volume, shape or orientation of the "
+                "covariances, which an unconstrained Cholesky parametrisation would destroy."
+            )
+        if self._has_priors():
+            raise NotImplementedError("algorithm='gradient' does not support priors (MAP / NIW); use algorithm='em'.")
+        if self._constraints_any():
+            raise NotImplementedError(
+                "algorithm='gradient' does not support fixed values or bounds (weight_bounds, mean_bounds, "
+                "covariance_bounds, frozen_means, frozen_covariances); use algorithm='em'."
+            )
+        if self.frozen_components:
+            raise NotImplementedError("algorithm='gradient' does not support frozen_components; use algorithm='em'.")
+        if self.step_size is not None:
+            raise NotImplementedError("step_size (online EM, SAEM) does not apply to algorithm='gradient'; leave it as None.")
 
     @staticmethod
     def suggest_priors(X: torch.Tensor, n_components: int, covariance_type: str = "full", random_state: int = None):
@@ -1537,7 +1578,15 @@ class GaussianMixture(BaseMixture):
             and is deterministic, since the assignment never depends on the
             current parameter estimates. `warm_start` is ignored as well,
             for the same reason. `converged_` is always ``True`` and
-            `n_iter_` is always ``1`` after a supervised fit. (default: None)
+            `n_iter_` is always ``1`` after a supervised fit. Rows labeled ``-1``
+            are unlabeled: the fit is then **semi-supervised EM** (the labeled
+            rows are clamped to their class's components). It starts from the
+            labeled rows: the initial components are matched to the classes
+            (Hungarian assignment on the labeled rows), and a class with a
+            single component starts at the mean of its labeled rows (and at
+            their covariance when there are more labeled rows than features);
+            explicit `init_means`, `init_weights` or `init_covariances` tensors
+            are used as given. (default: None)
         max_iter : int, optional
             Maximum number of EM iterations. Overrides `self.max_iter` if provided. (default: None)
         tol : float, optional
@@ -1662,7 +1711,7 @@ class GaussianMixture(BaseMixture):
         if self._constraints_any():
             if labels is not None and self._weight_constraint_active():
                 raise NotImplementedError(
-                    "weight_bounds / fixed_weights are not supported together with labels=: the labelled fit "
+                    "weight_bounds is not supported together with labels=: the labelled fit "
                     "rescales the mixing weights after the M-step."
                 )
             if sample_weight is not None and torch.as_tensor(sample_weight).dim() == 2:
@@ -1678,10 +1727,33 @@ class GaussianMixture(BaseMixture):
     # ===================================================================
     @staticmethod
     def _as_bound_pair(value, name):
-        try:
-            lo, hi = value
-        except (TypeError, ValueError):
-            raise ValueError(f"{name} must be a (lower, upper) pair, got {value!r}.")
+        r"""A bound specification as a `(lower, upper)` pair of float64 tensors.
+
+        Accepted: `(lower, upper)` with `None` for an open side, or a dict with `'lower'` and/or `'upper'`, or `'fixed'`
+        (lower = upper). An open side becomes the natural limit of the parameter (weights `[0, 1]`, means `(-inf, inf)`,
+        covariances `[0, inf)`)."""
+        low_default, high_default = {'weight_bounds': (0.0, 1.0), 'mean_bounds': (-math.inf, math.inf),
+                                     'covariance_bounds': (0.0, math.inf)}.get(name, (-math.inf, math.inf))
+        if isinstance(value, dict):
+            unknown = set(value) - {'lower', 'upper', 'fixed'}
+            if unknown or not value:
+                raise ValueError(f"{name} dict keys must be 'lower' and/or 'upper', or 'fixed'; got {sorted(value)}.")
+            if 'fixed' in value:
+                if len(value) > 1:
+                    raise ValueError(f"{name}: 'fixed' cannot be combined with 'lower' or 'upper'.")
+                lo = hi = value['fixed']
+            else:
+                lo, hi = value.get('lower'), value.get('upper')
+        else:
+            try:
+                lo, hi = value
+            except (TypeError, ValueError):
+                raise ValueError(f"{name} must be a (lower, upper) pair or a dict with 'lower', 'upper' or 'fixed', "
+                                 f"got {value!r}.")
+        if lo is None:
+            lo = low_default
+        if hi is None:
+            hi = high_default
         lo = torch.as_tensor(lo, dtype=torch.float64)
         hi = torch.as_tensor(hi, dtype=torch.float64)
         if bool((torch.isnan(lo) | torch.isnan(hi)).any()):
@@ -1710,12 +1782,12 @@ class GaussianMixture(BaseMixture):
             raise ValueError(f"{name} indices must lie in [0, {K}), got {value!r}.")
         return idx
 
-    def _init_constraints(self, weight_bounds, fixed_weights, mean_bounds, covariance_bounds,
+    def _init_constraints(self, weight_bounds, mean_bounds, covariance_bounds,
                           frozen_means, frozen_covariances):
         r"""Validate and store the fixed-value / bound arguments (all default to 'off')."""
         K = self.n_components
         self.weight_bounds = weight_bounds
-        self.fixed_weights = fixed_weights
+        self.fixed_weights = None  # deprecated constructor argument, now weight_bounds={'fixed': ...}
         self.mean_bounds = mean_bounds
         self.covariance_bounds = covariance_bounds
         self.frozen_means = tuple(frozen_means) if frozen_means is not None else ()
@@ -1724,16 +1796,8 @@ class GaussianMixture(BaseMixture):
             return
         if K is None:
             raise NotImplementedError(
-                "fixed values and bounds (weight_bounds, fixed_weights, mean_bounds, covariance_bounds, "
+                "fixed values and bounds (weight_bounds, mean_bounds, covariance_bounds, "
                 "frozen_means, frozen_covariances) are not supported in Gibbs mode (n_components=None)."
-            )
-        if fixed_weights is not None and weight_bounds is not None:
-            raise ValueError("fixed_weights and weight_bounds cannot be used both at once; use fixed_weights to pin "
-                             "the weights or weight_bounds to confine them.")
-        if (fixed_weights is not None or weight_bounds is not None) and self.noise:
-            raise NotImplementedError(
-                "weight_bounds / fixed_weights are not supported with noise=True: the noise weight rescales the "
-                "component weights after the M-step."
             )
         if weight_bounds is not None:
             lo, hi = self._as_bound_pair(weight_bounds, 'weight_bounds')
@@ -1744,17 +1808,12 @@ class GaussianMixture(BaseMixture):
             lo_k, hi_k = lo.expand(K), hi.expand(K)
             if bool((lo_k < 0).any()) or bool((hi_k > 1).any()):
                 raise ValueError("weight_bounds must lie within [0, 1].")
-            if float(lo_k.sum()) > 1.0 + 1e-9 or float(hi_k.sum()) < 1.0 - 1e-9:
+            slack = 1e-6 if bool(torch.equal(lo_k, hi_k)) else 1e-9  # fixed weights come from a user tensor (often float32)
+            if float(lo_k.sum()) > 1.0 + slack or float(hi_k.sum()) < 1.0 - slack:
                 raise ValueError(
                     f"infeasible weight_bounds: need sum(lower) <= 1 <= sum(upper), got sum(lower)="
                     f"{float(lo_k.sum()):.6g} and sum(upper)={float(hi_k.sum()):.6g}."
                 )
-        if fixed_weights is not None:
-            w = torch.as_tensor(fixed_weights, dtype=torch.float64)
-            if w.shape != (K,):
-                raise ValueError(f"fixed_weights must have shape ({K},), got {tuple(w.shape)}.")
-            if bool((w <= 0).any()) or abs(float(w.sum()) - 1.0) > 1e-6:
-                raise ValueError("fixed_weights must be positive and sum to 1.")
         if mean_bounds is not None:
             lo, hi = self._as_bound_pair(mean_bounds, 'mean_bounds')
             for t in (lo, hi):
@@ -1803,12 +1862,18 @@ class GaussianMixture(BaseMixture):
             )
 
     def _constraints_any(self) -> bool:
-        return bool(self.weight_bounds is not None or self.fixed_weights is not None
+        return bool(self.weight_bounds is not None
                     or self.mean_bounds is not None or self.covariance_bounds is not None
                     or self.frozen_means or self.frozen_covariances)
 
     def _weight_constraint_active(self) -> bool:
-        return self.weight_bounds is not None or self.fixed_weights is not None
+        return self.weight_bounds is not None
+
+    def _weights_are_fixed(self) -> bool:
+        if self.weight_bounds is None:
+            return False
+        lo, hi = self._as_bound_pair(self.weight_bounds, 'weight_bounds')
+        return bool(torch.equal(lo.expand(self.n_components), hi.expand(self.n_components)))
 
     def _mean_constraint_active(self) -> bool:
         return self.mean_bounds is not None or bool(self.frozen_means)
@@ -1857,9 +1922,9 @@ class GaussianMixture(BaseMixture):
         return covs
 
     def _constrained_weights(self, nk):
-        if self.fixed_weights is not None:
-            return torch.as_tensor(self.fixed_weights, device=self.device, dtype=self.dtype).clone()
         lo, hi = self._resolved_weight_bounds()
+        if bool(torch.equal(lo, hi)):  # a fixed value
+            return lo.clone()
         if self.use_weight_prior:
             counts = (nk + self.weight_concentration_prior - 1.0).clamp(min=0.0)
         else:
@@ -1911,13 +1976,7 @@ class GaussianMixture(BaseMixture):
         if not self._constraints_any():
             return
         changed = []
-        kw = dict(device=self.device, dtype=self.dtype)
-        if self.fixed_weights is not None:
-            w = torch.as_tensor(self.fixed_weights, **kw).clone()
-            if torch.is_tensor(self.init_weights) and not torch.allclose(self.weights_, w):
-                changed.append('init_weights')
-            self.weights_ = w
-        elif self.weight_bounds is not None:
+        if self.weight_bounds is not None:
             lo, hi = self._resolved_weight_bounds()
             w = water_fill_weights(self.weights_.clamp(min=1e-12), lo, hi)
             if torch.is_tensor(self.init_weights) and not torch.allclose(self.weights_, w, atol=1e-12):
@@ -1940,7 +1999,7 @@ class GaussianMixture(BaseMixture):
         if changed:
             warnings.warn(
                 f"{', '.join(changed)} violated the constraints and was projected into the feasible set "
-                "(weight_bounds / fixed_weights / mean_bounds / covariance_bounds).", UserWarning, stacklevel=3
+                "(weight_bounds / mean_bounds / covariance_bounds).", UserWarning, stacklevel=3
             )
 
     @property
@@ -2096,8 +2155,6 @@ class GaussianMixture(BaseMixture):
         weight term and deterministic-annealing tempering are applied
         uniformly there, not here. See `BaseMixture._e_step`/`_e_step_chunk`.
         """
-        if self._missing_active(X):
-            return self._component_log_prob_missing(X)
         if self.covariance_type == 'full':
             return self._estimate_log_gaussian_full(X)
         elif self.covariance_type == 'diag':
@@ -2499,8 +2556,6 @@ class GaussianMixture(BaseMixture):
         """
         if feature_weights is not None:
             return self._compute_stats_feature_weighted(X, resp, batch_size, feature_weights)
-        if self._missing_active(X):
-            return self._compute_stats_missing(X, resp, batch_size)
         n_samples, n_features = X.shape
         # GPCM covariance types (Phase 3) always store/need a full (K, d, d)
         # second moment, regardless of whether the parameterization itself
@@ -2540,89 +2595,6 @@ class GaussianMixture(BaseMixture):
             chunk_s2 = self._second_moment(resp[start:end], diff_chunk, base_type)
             s2 = chunk_s2 if s2 is None else s2 + chunk_s2
 
-        return SufficientStats(nk=nk, s1=s1, s2=s2, n_samples=n_samples)
-
-    # ===================================================================
-    # Missing values (v0.5 item 1.2): see tgmm/mixtures/missing.py and
-    # docs/superpowers/specs/2026-10-15-v05-missing-values-design.md.
-    # ===================================================================
-    _supports_missing = True
-
-    def _missing_cov_repr(self):
-        r"""`(kind, cov)` for `missing.gaussian_blocks`: dense `(K, d, d)` or per-feature variances `(K, d)`."""
-        K, d = self.n_components, self.n_features
-        ctype = self.covariance_type
-        if ctype == 'full' or self.covariance_type_ in _NEW_GPCM_CODES:
-            return 'dense', self.covariances_
-        if ctype == 'tied_full':
-            return 'dense', self.covariances_.unsqueeze(0).expand(K, d, d)
-        if ctype == 'diag':
-            return 'diag', self.covariances_
-        if ctype == 'spherical':
-            return 'diag', self.covariances_.unsqueeze(1).expand(K, d)
-        if ctype == 'tied_diag':
-            return 'diag', self.covariances_.unsqueeze(0).expand(K, d)
-        if ctype == 'tied_spherical':
-            return 'diag', self.covariances_.expand(K, d)
-        raise ValueError(f"Unsupported covariance type: {ctype}")
-
-    def _component_log_prob_missing(self, X: torch.Tensor) -> torch.Tensor:
-        r"""
-        Marginal log-density of the *observed* entries of each row under each component,
-        :math:`\log N(x_o;\mu_o,\Sigma_{oo}) = -\tfrac12[p\log 2\pi + \log|\Sigma_{oo}| + \delta_o]`,
-        shape `(n_samples, n_components)`.
-        """
-        kind, cov = self._missing_cov_repr()
-        out = torch.empty(X.shape[0], self.means_.shape[0], dtype=X.dtype, device=X.device)
-        log_2pi = math.log(2.0 * math.pi)
-        for b in _missing.gaussian_blocks(X, self.means_, cov, kind, need_conditional=False):
-            p = b.obs.numel()
-            out[b.rows] = -0.5 * (p * log_2pi + b.logdet.unsqueeze(0) + b.delta)
-        return out
-
-    def _compute_stats_missing(self, X: torch.Tensor, resp: torch.Tensor, batch_size: Optional[int] = None) -> SufficientStats:
-        r"""
-        Expected complete-data statistics given the observed entries, at the *current* parameters
-        (those the E-step just used): :math:`n_k=\sum_i r_{ik}`, :math:`s1_k=\sum_i r_{ik}\tilde x_{ik}` and
-
-        .. math::
-            s2_k = \sum_i r_{ik}(\tilde x_{ik}-\bar y_k)(\tilde x_{ik}-\bar y_k)^\top
-                   + \sum_i r_{ik} C_{k,\mathrm{pattern}(i)}
-
-        with :math:`\tilde x_{ik}` the completed row (conditional mean in the missing block) and `C` the
-        conditional covariance placed in the missing block, reduced to the diag / spherical form the
-        covariance type's M-step expects. Chunked over rows like the complete-data version.
-        """
-        n_samples, n_features = X.shape
-        n_components = resp.shape[1]
-        kind, cov = self._missing_cov_repr()
-        base_type = 'full' if self.covariance_type_ in _NEW_GPCM_CODES \
-            else self.covariance_type.replace('tied_', '', 1)
-        step = n_samples if (batch_size is None or batch_size >= n_samples) else batch_size
-
-        def chunk(start):
-            end = min(start + step, n_samples)
-            Xc, rc = X[start:end], resp[start:end]
-            blocks = _missing.gaussian_blocks(Xc, self.means_, cov, kind, need_conditional=True)
-            return Xc, rc, blocks, _missing.complete_rows(Xc, blocks, n_components)
-
-        nk = torch.zeros(n_components, device=X.device, dtype=X.dtype)
-        s1 = torch.zeros(n_components, n_features, device=X.device, dtype=X.dtype)
-        for start in range(0, n_samples, step):
-            _, rc, _, Xhat = chunk(start)
-            nk += rc.sum(dim=0)
-            s1 += torch.einsum('nk,nkd->kd', rc, Xhat)
-        ybar = s1 / (nk + 1e-20).unsqueeze(1)
-
-        s2 = None
-        for start in range(0, n_samples, step):
-            Xc, rc, blocks, Xhat = chunk(start)
-            part = self._second_moment(rc, Xhat - ybar.unsqueeze(0), base_type)
-            extra = _missing.conditional_cov_sum(blocks, rc, kind, n_features)
-            if base_type == 'spherical':
-                extra = extra.sum(dim=-1)
-            part = part + extra
-            s2 = part if s2 is None else s2 + part
         return SufficientStats(nk=nk, s1=s1, s2=s2, n_samples=n_samples)
 
     def _scatter_about_means(self, stats: SufficientStats, nk: torch.Tensor, ybar: torch.Tensor) -> torch.Tensor:
@@ -3626,6 +3598,10 @@ class GaussianMixture(BaseMixture):
         zero_sum_x = torch.zeros(1, d, device=self.device, dtype=self.dtype)
         zero_stat2 = self._gibbs_zero_stat2(1)
 
+        hook = self._gibbs_hook
+        if hook is not None:
+            hook('init', z=z, stats=stats)
+
         for sweep in range(self.max_iter):
             for i in range(n_samples):
                 xi = X[i]
@@ -3667,9 +3643,13 @@ class GaussianMixture(BaseMixture):
                     stats[cid_new][1] += xi
                     stats[cid_new][2] += self._gibbs_point_stat2(xi)
                 z[i] = cid_new
+                if hook is not None:
+                    hook('point', sweep=sweep, i=i, ids=active_ids, log_probs=all_log_probs, choice=choice, z=z, stats=stats)
 
-            if sweep >= burn_in:
-                k_history.append(len(stats))
+            if hook is not None:
+                hook('sweep', sweep=sweep, z=z, stats=stats)
+            if sweep >= burn_in:  # the active tables of this sweep: the rule `n_components_` applies to the final one
+                k_history.append(sum(1 for _s in stats.values() if _s[0].item() > self.weight_threshold))
 
         active_ids = list(stats.keys())
         n_k = torch.stack([stats[c][0] for c in active_ids])
@@ -3682,6 +3662,110 @@ class GaussianMixture(BaseMixture):
         self.converged_ = True
         self._finalize_active_components(n_samples)
         self.n_components_history_ = k_history
+
+    def _fit_single_run_gradient(self, X: torch.Tensor, max_iter: int, tol: float, run_idx: int = 0):
+        r"""
+        Gradient EM: E-step, then `inner_steps` steps of a `torch.optim` optimiser on
+        :math:`-Q(\theta\mid\theta^{(t)})=-\frac1n\sum_{i,k}r_{ik}[\log\pi_k+\log\mathcal N(x_i\mid\mu_k,\Sigma_k)]` with the
+        responsibilities fixed, in place of the M-step. Same loop as EM otherwise (annealing, `convergence`, `tol`), but the
+        likelihood is not guaranteed to increase: an update that produces non-finite parameters stops the run with a warning
+        at the last finite ones.
+        """
+        import warnings
+        if self._fit_sw is not None or self._fit_fw is not None:
+            raise NotImplementedError("algorithm='gradient' does not support sample_weight; use algorithm='em'.")
+        make_optimizer = _resolve_optimizer(self.optimizer)
+        reg = self.reg_covar
+        n = X.shape[0]
+        chunk = n if (self.batch_size is None or self.batch_size >= n) else self.batch_size
+
+        params = _to_unconstrained(self.covariance_type, self.weights_, self.means_, self.covariances_, reg)
+        leaves = list(params.values())
+        opt = make_optimizer(leaves, self.lr, self.optimizer_kwargs)
+
+        def publish(detached: bool):
+            w, mu, cov = _to_constrained(self.covariance_type, params, reg)
+            if detached:
+                w, mu, cov = w.detach(), mu.detach(), cov.detach()
+            self.weights_, self.means_, self.covariances_ = w, mu, cov
+
+        def q_loss(resp):
+            # -Q at the current parameters for the fixed responsibilities `resp`, accumulated over row chunks
+            total = 0.0
+            for start in range(0, n, chunk):
+                publish(detached=False)
+                log_prob = self._component_log_prob(X[start:start + chunk]) + torch.log(self.weights_ + 1e-20).unsqueeze(0)
+                part = -(resp[start:start + chunk] * log_prob).sum() / n
+                part.backward()
+                total = total + part.detach()
+            return total
+
+        prev_lower_bound = -float('inf')
+        prev_prev_lower_bound = None
+        beta = self._beta_for_iteration(0)
+        betas_used = [beta]
+        with torch.no_grad():
+            resp, log_prob_norm = self._e_step(X, beta=beta)
+        self.lower_bound_ = self._mean_ll(log_prob_norm)
+        ll_history = [self.lower_bound_]
+        self.converged_ = False
+        diverged = False
+        n_done = 0
+
+        try:
+            for n_iter in range(max_iter):
+                good = {k: v.detach().clone() for k, v in params.items()}
+                beta = self._beta_for_iteration(n_iter + 1)
+                try:
+                    for _ in range(self.inner_steps):
+                        def closure():
+                            opt.zero_grad(set_to_none=True)
+                            return q_loss(resp)
+                        opt.step(closure)
+                    ok = all(bool(torch.isfinite(v).all()) for v in params.values())
+                    if ok:
+                        publish(detached=True)
+                        with torch.no_grad():
+                            next_resp, next_log_prob_norm = self._e_step(X, beta=beta)
+                        ok = bool(torch.isfinite(next_log_prob_norm).all())
+                except (ValueError, RuntimeError):  # e.g. a covariance that is no longer positive definite after a huge step
+                    ok = False
+                if not ok:
+                    with torch.no_grad():
+                        for k, v in params.items():
+                            v.copy_(good[k])
+                    warnings.warn(
+                        f"[Run {run_idx + 1}] Gradient EM produced non-finite parameters at iteration {n_iter} "
+                        f"(optimizer={self.optimizer!r}, lr={self.lr:g}); stopped at the last finite parameters. "
+                        "Use a smaller lr or another optimizer.", RuntimeWarning
+                    )
+                    diverged = True
+                    break
+                resp, log_prob_norm = next_resp, next_log_prob_norm
+                n_done = n_iter + 1
+                betas_used.append(beta)
+                new_lower_bound = self._mean_ll(log_prob_norm)
+                ll_history.append(new_lower_bound)
+                prev_prev_lower_bound = prev_lower_bound
+                prev_lower_bound = self.lower_bound_
+                self.lower_bound_ = new_lower_bound
+                if beta >= 1.0 and self._check_convergence(self.lower_bound_, prev_lower_bound, prev_prev_lower_bound, tol):
+                    self.converged_ = True
+                    break
+                if self.verbose and (n_iter % self.verbose_interval == 0):
+                    print(f"[Run {run_idx + 1}] Iteration {n_iter}: log-likelihood={self.lower_bound_:.5f}")
+        finally:
+            publish(detached=True)  # the fitted attributes are plain detached tensors whatever happened
+
+        with torch.no_grad():
+            _, log_prob_norm = self._e_step(X)
+        self.lower_bound_ = self._mean_ll(log_prob_norm)
+        if not self.converged_ and not diverged:
+            warnings.warn(f"Run {run_idx + 1}: gradient EM did not converge after {max_iter} iterations.", UserWarning)
+        self.n_iter_ = n_done
+        self.log_likelihood_history_ = torch.tensor(ll_history)
+        if self.temperature is not None:
+            self.annealing_schedule_ = betas_used
 
     def _n_parameters(self) -> int:
         r"""
@@ -3736,9 +3820,8 @@ class GaussianMixture(BaseMixture):
 
         mean_params = n_features * n_components
         weight_params = n_components - 1
-        noise_params = 1 if self.noise else 0  # the noise weight pi_0
-        total = cov_params + mean_params + weight_params + noise_params
-        if self.fixed_weights is not None:
+        total = cov_params + mean_params + weight_params
+        if self._weights_are_fixed():
             total -= weight_params
         total -= n_features * len(self.frozen_means)
         if self.frozen_covariances:
@@ -3766,7 +3849,7 @@ class GaussianMixture(BaseMixture):
         `covariances_` down to the active-only, renormalized subset for
         the duration of the call -- mirroring the restrict-to-`active_`
         pattern used for prediction elsewhere (e.g. the `restricted_predict`
-        helper in notebooks/11_dpgmm.ipynb), just applied to the likelihood
+        helper in notebooks/10_dpgmm.ipynb), just applied to the likelihood
         instead of a hard assignment. Not part of the public API.
 
         Parameters
@@ -3862,16 +3945,11 @@ class GaussianMixture(BaseMixture):
     # Marginalising and conditioning (v0.5 item 1.3)
     # ===================================================================
     def _require_derivable(self, what: str):
-        r"""Common guard for `marginal` / `condition`: not Gibbs, not noise, fitted."""
+        r"""Common guard for `marginal` / `condition`: not Gibbs, fitted."""
         if self.n_components is None:
             raise NotImplementedError(
                 f"{what} is not supported for Gibbs-mode fits (n_components=None): the active-component "
                 "bookkeeping has no meaning for a derived model. Fit with a fixed n_components instead."
-            )
-        if self.noise:
-            raise NotImplementedError(
-                f"{what} is not supported for noise=True models: the uniform noise component has no "
-                "Gaussian-mixture representation after marginalising or conditioning."
             )
         if not self.fitted_ or self.means_ is None:
             raise RuntimeError(f"{what} requires a fitted model: call fit() first.")
@@ -3920,7 +3998,7 @@ class GaussianMixture(BaseMixture):
         Raises
         ------
         NotImplementedError
-            For Gibbs-mode (`n_components=None`) and `noise=True` models.
+            For Gibbs-mode (`n_components=None`) models.
         """
         self._require_derivable('marginal')
         K, d = self.means_.shape
@@ -3939,7 +4017,7 @@ class GaussianMixture(BaseMixture):
             new_type = 'full'
         model = GaussianMixture(
             n_components=K, n_features=len(dims), covariance_type=new_type,
-            reg_covar=self.reg_covar, missing=self.missing, device=self.device,
+            reg_covar=self.reg_covar, device=self.device,
         )
         model.dtype = self.dtype
         model.weights_ = self.weights_.clone()
@@ -3986,7 +4064,7 @@ class GaussianMixture(BaseMixture):
         Raises
         ------
         NotImplementedError
-            For Gibbs-mode (`n_components=None`) and `noise=True` models.
+            For Gibbs-mode (`n_components=None`) models.
         """
         self._require_derivable('condition')
         K, d = self.means_.shape
@@ -4106,17 +4184,6 @@ class GaussianMixture(BaseMixture):
             warnings.warn("GMM has not been fitted. Results may be unreliable.", UserWarning)
         elif not self.converged_:
             warnings.warn("GMM did not converge. Results may be unreliable.", UserWarning)
-
-        # With noise=True only plain sampling is supported: noise draws (index -1) come from
-        # BaseMixture.sample; constrained/rejection sampling has no meaning for the noise column.
-        if self.noise:
-            if any(v is not None for v in (component, std_radius, std_range, confidence,
-                                           confidence_range, center_point, center_radius)):
-                raise NotImplementedError(
-                    "Constrained sampling (component=, std_radius=, std_range=, confidence=, "
-                    "confidence_range=, center_point=/center_radius=) is not supported with noise=True."
-                )
-            return BaseMixture.sample(self, n_samples)
 
         # ===============================================================
         # 2. Validate constraint parameter combinations
@@ -4607,17 +4674,15 @@ class GaussianMixture(BaseMixture):
             'step_size': self.step_size,
             'sem_burn_in': self.sem_burn_in,
             'sem_estimate': self.sem_estimate,
+            'optimizer': self.optimizer if isinstance(self.optimizer, str) else None,  # a class or factory is not saved
+            'lr': self.lr,
+            'optimizer_kwargs': dict(self.optimizer_kwargs),
+            'inner_steps': self.inner_steps,
             'max_components': self.max_components,
             'alpha': self.alpha,
             'burn_in': self.burn_in,
             'weight_threshold': self.weight_threshold,
             'init_k': self.init_k,
-            'noise': self.noise,
-            'noise_volume': self.noise_volume,
-            'noise_prior': self.noise_prior,
-            'noise_weight_': self.noise_weight_,
-            'noise_bounds_': self.noise_bounds_,
-            'missing': self.missing,
             'frozen_components': list(self.frozen_components),
             'weight_bounds': self.weight_bounds,
             'fixed_weights': self.fixed_weights,
@@ -4698,6 +4763,7 @@ class GaussianMixture(BaseMixture):
             state_dict['init_means'] = state_dict['init_params']
         if 'cov_init_method' in state_dict and 'init_covariances' not in state_dict:
             state_dict['init_covariances'] = state_dict['cov_init_method']
+        GaussianMixture._reject_noise_state(state_dict)
         if 'init_weights' not in state_dict:
             state_dict['init_weights'] = 'uniform'
         
@@ -4741,15 +4807,15 @@ class GaussianMixture(BaseMixture):
             step_size=state_dict.get('step_size'),
             sem_burn_in=state_dict.get('sem_burn_in'),
             sem_estimate=state_dict.get('sem_estimate', 'best'),
+            optimizer=state_dict.get('optimizer') or 'adam',
+            lr=state_dict.get('lr', 0.05),
+            optimizer_kwargs=state_dict.get('optimizer_kwargs'),
+            inner_steps=state_dict.get('inner_steps', 1),
             max_components=state_dict.get('max_components', 20),
             alpha=state_dict.get('alpha', 1.0),
             burn_in=state_dict.get('burn_in'),
             weight_threshold=state_dict.get('weight_threshold'),
             init_k=state_dict.get('init_k'),
-            noise=state_dict.get('noise', False),
-            noise_volume=state_dict.get('noise_volume', 'bbox'),
-            noise_prior=state_dict.get('noise_prior', 0.05),
-            missing=state_dict.get('missing', 'error'),
             frozen_components=state_dict.get('frozen_components', ()),
             weight_bounds=state_dict.get('weight_bounds'),
             fixed_weights=state_dict.get('fixed_weights'),
@@ -4759,8 +4825,6 @@ class GaussianMixture(BaseMixture):
             frozen_covariances=state_dict.get('frozen_covariances', ()),
             **cls._semisupervised_kwargs(state_dict),
         )
-        model.noise_weight_ = state_dict.get('noise_weight_')
-        model.noise_bounds_ = state_dict.get('noise_bounds_')
         model._load_semisupervised_state(state_dict)
 
         # ===============================================================
@@ -4859,17 +4923,15 @@ class GaussianMixture(BaseMixture):
             'step_size': self.step_size,
             'sem_burn_in': self.sem_burn_in,
             'sem_estimate': self.sem_estimate,
+            'optimizer': self.optimizer if isinstance(self.optimizer, str) else None,  # a class or factory is not saved
+            'lr': self.lr,
+            'optimizer_kwargs': dict(self.optimizer_kwargs),
+            'inner_steps': self.inner_steps,
             'max_components': self.max_components,
             'alpha': self.alpha,
             'burn_in': self.burn_in,
             'weight_threshold': self.weight_threshold,
             'init_k': self.init_k,
-            'noise': self.noise,
-            'noise_volume': self.noise_volume,
-            'noise_prior': self.noise_prior,
-            'noise_weight_': self.noise_weight_,
-            'noise_bounds_': self.noise_bounds_,
-            'missing': self.missing,
             'frozen_components': list(self.frozen_components),
             'weight_bounds': self.weight_bounds,
             'fixed_weights': self.fixed_weights,
@@ -4901,6 +4963,16 @@ class GaussianMixture(BaseMixture):
             'covariance_prior': self.covariance_prior,
             'degrees_of_freedom_prior': self.degrees_of_freedom_prior,
         }
+
+    @staticmethod
+    def _reject_noise_state(state_dict: dict):
+        r"""Older tgmm versions could fit a uniform noise component (`noise=True`); that feature has been removed, and loading such a
+        model without it would silently change its predictions."""
+        if state_dict.get('noise'):
+            raise ValueError(
+                "This model was saved with noise=True (a uniform noise component), which tgmm no longer supports. "
+                "Refit it without the noise component."
+            )
 
     def load_state_dict(self, state_dict: dict):
         r"""
@@ -4945,6 +5017,7 @@ class GaussianMixture(BaseMixture):
             state_dict['init_means'] = state_dict['init_params']
         if 'cov_init_method' in state_dict and 'init_covariances' not in state_dict:
             state_dict['init_covariances'] = state_dict['cov_init_method']
+        GaussianMixture._reject_noise_state(state_dict)
         if 'init_weights' not in state_dict:
             state_dict['init_weights'] = 'uniform'
         
@@ -4980,25 +5053,25 @@ class GaussianMixture(BaseMixture):
         self.step_size = state_dict.get('step_size')
         self.sem_burn_in = state_dict.get('sem_burn_in')
         self.sem_estimate = state_dict.get('sem_estimate', 'best')
+        self.optimizer = state_dict.get('optimizer') or 'adam'
+        self.lr = state_dict.get('lr', 0.05)
+        self.optimizer_kwargs = dict(state_dict.get('optimizer_kwargs') or {})
+        self.inner_steps = state_dict.get('inner_steps', 1)
         self.max_components = state_dict.get('max_components', 20)
         self.alpha = state_dict.get('alpha', 1.0)
         self.burn_in = state_dict.get('burn_in')
         self.weight_threshold = state_dict.get('weight_threshold')
         self.init_k = state_dict.get('init_k')
-        self.noise = state_dict.get('noise', False)
-        self.noise_volume = state_dict.get('noise_volume', 'bbox')
-        self.noise_prior = state_dict.get('noise_prior', 0.05)
-        self.missing = state_dict.get('missing', 'error')
         self.frozen_components = state_dict.get('frozen_components', ())
         self.weight_bounds = state_dict.get('weight_bounds')
-        self.fixed_weights = state_dict.get('fixed_weights')
+        self.fixed_weights = None
+        if state_dict.get('fixed_weights') is not None and self.weight_bounds is None:  # saved by an earlier version
+            self.weight_bounds = {'fixed': state_dict['fixed_weights']}
         self.mean_bounds = state_dict.get('mean_bounds')
         self.covariance_bounds = state_dict.get('covariance_bounds')
         self.frozen_means = tuple(state_dict.get('frozen_means', ()))
         self.frozen_covariances = tuple(state_dict.get('frozen_covariances', ()))
         self._load_semisupervised_state(state_dict)
-        self.noise_weight_ = state_dict.get('noise_weight_')
-        self.noise_bounds_ = state_dict.get('noise_bounds_')
 
         # ===============================================================
         # Load parameters

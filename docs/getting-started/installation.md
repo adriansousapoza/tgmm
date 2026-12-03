@@ -5,7 +5,7 @@
 - **Python**: 3.9 or higher (the minimum supported by PyTorch 2.5)
 - **PyTorch**: 2.5 or higher (`torch>=2.5.1` in `requirements.txt`)
 - **NumPy**: for numerical operations
-- **SciPy**: special functions and distributions (the von Mises-Fisher Bessel functions, chi-squared quantiles, Hungarian label matching)
+- **SciPy**: special functions and distributions (chi-squared quantiles, Hungarian label matching)
 - **Matplotlib** and **seaborn**: `tgmm.plotting`, which `import tgmm` loads
 - **tqdm**: progress bars in `HDBSCAN`
 
@@ -66,16 +66,17 @@ tgmm automatically uses CUDA if available. To enable GPU acceleration:
 
 ## Optional Dependencies
 
-For running the tutorial notebooks (scikit-learn is used by some notebooks for datasets and PCA, pandas for the
-`select_model(...).to_dataframe()` tables):
+The tutorials are [marimo](https://marimo.io) notebooks (`notebooks/*.py`). Opened with `marimo edit --sandbox notebooks/01_introduction.py`,
+the dependencies listed in the header of each file are installed automatically. To install them yourself (scikit-learn for
+some datasets and scores, pandas for the `select_model(...).to_dataframe()` tables):
 
 ```bash
-pip install jupyter scikit-learn pandas tqdm
-# from a source checkout, the "examples" extra installs tqdm and pandas:
+pip install marimo scikit-learn pandas
+# from a source checkout, the "examples" extra installs pandas:
 pip install -e ".[examples]"
 ```
 
-For running the test suite (`mpmath` supplies reference Bessel values for the von Mises-Fisher tests):
+For running the test suite:
 
 ```bash
 pip install -e ".[test]"
@@ -154,6 +155,6 @@ pip install tgmm
 ## Next Steps
 
 - **[Quick Start Guide](quickstart.md)** - Fit your first model
-- **[User Guide](../user-guide/gaussian-mixture.md)** - The models and the mathematics behind them
+- **[Tutorials](../tutorials/index.md)** - The models and the mathematics behind them, with an interactive version of each
 - **[Tutorials](../tutorials/index.md)** - Runnable notebooks
 - **[API Reference](../api/gaussian-mixture.md)** - Complete API documentation

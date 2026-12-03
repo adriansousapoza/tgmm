@@ -74,9 +74,9 @@ gmm_eve = GaussianMixture(n_components=3, n_features=2, covariance_type='VVE')
 | GPCM codes (`'EVE'`, `'VEV'`, ...) | Something in between: e.g. same orientation but different sizes | Systematic family between `tied_full` and `full` | MLE only (no priors, no Gibbs mode) for the 8 codes without a classic name |
 
 The number of free covariance parameters grows from 1 (`tied_spherical`) to $K\,d(d+1)/2$ (`full`); see
-the [Gaussian Mixture Model guide](../user-guide/gaussian-mixture.md#m-step-maximum-likelihood-updates)
-and [GPCM Covariance Models](../user-guide/gpcm-covariance-models.md) for the exact update equations and
-parameter counts, and the [Covariance Structures tutorial](../notebooks/15_covariance_models.ipynb) for a visual comparison.
+the [Introduction tutorial](../notebooks/01_introduction.ipynb)
+and [Covariance Types](../notebooks/02_covariance_types.ipynb) for the exact update equations and
+parameter counts, and the [Covariance Structures tutorial](../notebooks/02_covariance_types.ipynb) for a visual comparison.
 
 ## Initialization Methods
 
@@ -210,13 +210,27 @@ score = ClusteringMetrics.silhouette_score(X, labels, n_components=gmm.n_compone
 ```
 
 If you do not want to choose $K$ at all, `GaussianMixture(n_components=None, ...)` infers it with a
-Dirichlet-process Gibbs sampler (see the [user guide](../user-guide/gaussian-mixture.md#gibbs-sampling-inferring-the-number-of-components)).
+Dirichlet-process Gibbs sampler. It needs an explicit prior; `suggest_priors` takes the scale of a cluster from the data (the number of
+groups is a guess of that scale, not the answer). Started from one cluster, with `weight_threshold` at 5% of the points so that
+`n_components_` counts the clusters that matter:
+
+```python
+prior = GaussianMixture.suggest_priors(X, n_components=10)
+dp = GaussianMixture(n_components=None, init_k=1, max_iter=50, weight_threshold=0.05 * len(X), mean_prior=prior[0],
+                     mean_precision_prior=prior[1], covariance_prior=prior[2], degrees_of_freedom_prior=prior[3]).fit(X)
+print(dp.n_components_)
+```
+
+The number is a result of the sampler, not an estimate with a guarantee: it depends on `alpha`, the prior, the start and the number of sweeps, and on overlapping data it can differ from what BIC picks, so read it next to the criteria above. The [Dirichlet Process tutorial](../notebooks/10_dpgmm.ipynb) explains how the sampler works, how to define the prior and when it finds the right number.
 
 ## Other Fitting Options
 
 ```python
 # Stochastic EM / SAEM / classification EM: other variants of the fitting loop
 gmm = GaussianMixture(n_components=3, n_features=2, algorithm='saem')
+
+# Gradient EM: optimiser steps (any torch.optim optimiser) on the expected complete-data log-likelihood instead of the closed-form M-step
+gmm = GaussianMixture(n_components=3, n_features=2, algorithm='gradient', optimizer='adam', lr=0.05)
 
 # Deterministic annealing: smooth the likelihood early on to avoid poor local optima
 gmm = GaussianMixture(n_components=3, n_features=2, temperature=(0.1, 30))
@@ -228,21 +242,10 @@ gmm = GaussianMixture(n_components=3, n_features=2, batch_size=256, step_size='a
 gmm = GaussianMixture(n_components=3, n_features=2).fit(X, labels=y_partial)
 ```
 
-## Other Mixture Families
+## Positive-Unlabeled Data
 
-```python
-from tgmm import StudentTMixture, VonMisesFisherMixture
-
-# Robust to outliers: heavy-tailed components
-stm = StudentTMixture(n_components=3, n_features=2).fit(X)
-
-# Directions on the unit sphere (rows of X_unit must have unit L2 norm)
-vmf = VonMisesFisherMixture(n_components=5).fit(X_unit)
-```
-
-Both share `GaussianMixture`'s `fit` / `predict` / `bic` / algorithm options; see
-[Other Mixture Families](../user-guide/other-mixture-families.md). For positive-unlabeled data see
-`PositiveUnlabeledMixture` in [Semi-Supervised and PU Fitting](../user-guide/semi-supervised-pu.md).
+For positive-unlabeled data use `PositiveUnlabeledMixture`; see
+[Semi-Supervised and PU Fitting](../notebooks/09_supervision.ipynb).
 
 ## Saving and Loading Models
 
@@ -300,8 +303,8 @@ anomalies = X_new[log_likelihood < threshold]
 
 Now that you know the basics:
 
-- **[User Guide](../user-guide/gaussian-mixture.md)** - What EM computes: equations for every update, priors, algorithm variants
-- **[GPCM Covariance Models](../user-guide/gpcm-covariance-models.md)** - The 14 covariance structures
+- **[Tutorials](../tutorials/index.md)** - Mathematics, code and figures for every feature, each with an interactive version
+- **[Covariance Types](../notebooks/02_covariance_types.ipynb)** - The 6 classic types and the 14 GPCM structures
 - **[Tutorials](../tutorials/index.md)** - Interactive examples with visualization
-- **[Bayesian Priors](../notebooks/09_priors.ipynb)** - Learn about MAP estimation
+- **[Bayesian Priors](../notebooks/04_priors.ipynb)** - Learn about MAP estimation
 - **[API Reference](../api/gaussian-mixture.md)** - Complete documentation
