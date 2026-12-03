@@ -1,8 +1,8 @@
 from setuptools import setup, find_packages
 import os
 
-# Everything `import tgmm` loads at import time: the plotting module (matplotlib, seaborn), the metrics and
-# initialization code (scipy) and the progress bars (tqdm). scikit-learn and pandas are only needed by tests
+# Everything `import tgmm` loads at import time: the plotting module (matplotlib, seaborn) and the metrics and
+# initialization code (scipy). scikit-learn and pandas are only needed by tests
 # and tutorials (see the extras below). Keep in sync with requirements.txt.
 INSTALL_REQUIRES = [
     "torch>=2.5.1",
@@ -10,7 +10,6 @@ INSTALL_REQUIRES = [
     "scipy>=1.10.1",
     "matplotlib>=3.10.1",
     "seaborn>=0.12.2",
-    "tqdm",
 ]
 
 
@@ -123,7 +122,7 @@ def read_test_requirements():
 
 setup(
     name="tgmm",
-    version="0.4.3",
+    version="0.5.0",
     author="Adrián A. Sousa-Poza",
     author_email="adrian.sousapoza@gmail.com",
     description="A Gaussian Mixture Model (GMM) based on Expectation-Maximisation (EM) implemented in PyTorch",

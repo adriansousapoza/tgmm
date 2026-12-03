@@ -5,15 +5,40 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.5.0] -- 2026-12-03
+
+tgmm is now a package for **Gaussian mixtures only**. Breaking: the Student-t, von Mises-Fisher and generic mixtures, the uniform noise component and the
+missing-value EM are removed (see *Removed* below), so this is a minor release. New: gradient EM, one API for bounds and fixed values on the
+weights, means and covariances, the `tgmm.divergences` module, exact-`K` HDBSCAN, semi-supervised fits that start from the labeled rows, a metrics audit with several
+fixes, and a new set of 12 tutorials with two appendices.
+
 ### Added
 
+- `GaussianMixture(algorithm='gradient')`: **gradient EM**. The E-step is EM's; the M-step is replaced by `inner_steps` steps of a `torch.optim`
+  optimiser (`optimizer`: a name such as `'sgd'`, `'adam'`, `'rmsprop'`, `'lbfgs'`, an `Optimizer` subclass, or a function `params -> optimizer`;
+  `lr`, `optimizer_kwargs`) on the expected complete-data log-likelihood with the responsibilities held fixed (Lange, 1995; Balakrishnan, Wainwright & Yu, 2017).
+  The parameters are optimised unconstrained (weight logits, free means, Cholesky factors with log-diagonal or log-variances, plus `reg_covar`), so
+  every step is a valid mixture. Supported: the six classic covariance types, `temperature`, `batch_size`, `convergence`. Refused with an
+  explicit error rather than ignored: priors, weight/mean/covariance bounds or fixed values, frozen components, `step_size`,
+  `sample_weight`, GPCM covariance codes and the Gibbs sampler. The log-likelihood is not guaranteed to increase; a step that produces non-finite
+  parameters stops the run with a warning at the last finite ones.
 - `HDBSCAN(n_clusters=K)` selects exactly `K` non-nested clusters of the condensed tree: the set with the largest total stability (the
   objective of the default `'eom'` selection with a cardinality constraint, solved exactly by dynamic programming in the spirit of
   FOSC, Campello et al. 2013); points outside them are noise. It raises `InsufficientClustersError` (a `ValueError`) asking for a smaller
   `min_cluster_size` if the tree has fewer than `K` clusters. Cutting the raw single-linkage tree with
   `scipy.cluster.hierarchy.fcluster(..., 'maxclust')` is not an alternative (it peels off tiny clusters one by one), and tuning
   `cluster_selection_epsilon` until `K` clusters appear works only if the data has `K` separated density peaks.
-- Tutorial 12 (HDBSCAN) shows how to initialise a Gaussian mixture from an HDBSCAN run: the number of clusters, the means, the weights and the
+- `plot_gmm(correct_color=...)`: with `show_incorrect_predictions`, draws every correctly classified point in one colour (e.g. the new `STATUS_OK` green)
+  under a single "Correct" legend entry, so the figure only separates right from wrong. The default (`None`) keeps the cluster colours.
+- `tgmm.divergences`: seven ways to compare distributions, all in PyTorch (no new dependency), returning 0-dimensional tensors.
+  Between fitted mixtures (any covariance type, Gibbs-mode active components only): `l2_distance_gmm` and
+  `cauchy_schwarz_divergence_gmm` (closed form), `mixture_wasserstein_gmm` (optimal transport between the components with Gaussian
+  Wasserstein costs, Delon & Desolneux 2020; equal to POT's `ot.gmm.gmm_ot_loss`) and `jensen_shannon_gmm` (Monte Carlo). Between
+  samples: `sinkhorn_divergence` (debiased entropic optimal transport in the log domain, differentiable, agrees with GeomLoss at
+  convergence), `mmd` (Gaussian kernel, median heuristic) and `energy_distance` (agrees with `scipy.stats.energy_distance` in 1-D).
+- `ClusteringMetrics.evaluate_clustering` also returns `normalized_information_distance`, `wb_index`, `wemmert_gancarski_index` and, when asked for
+  by name, `dbcv` (it is left out of the default set because it builds dense per-cluster float64 distance matrices).
+- Tutorial 11 (HDBSCAN) shows how to initialise a Gaussian mixture from an HDBSCAN run: the number of clusters, the means, the weights and the
   covariances come from the cluster assignments and are passed to `GaussianMixture` as initialisation tensors.
 
 ### Removed (breaking)
@@ -32,15 +57,112 @@ tgmm now only provides **Gaussian mixtures**. These are last available in 0.4.3 
 Code that imports or constructs the removed classes breaks, so the next release should bump the minor version (0.5.0). The shared
 `BaseMixture` machinery stays: it underlies `GaussianMixture` and `ConditionalGaussianMixture`.
 
+The **uniform noise component** and the generic noise handling of the metrics are removed as well: noise handling is better done outside the
+mixture (for example by fitting on the points that `HDBSCAN` keeps), and the library no longer does it for you.
+
+- `GaussianMixture(noise=..., noise_volume=..., noise_prior=..., noise_init=...)`, the attributes `noise_weight_` and `noise_bounds_`, the method
+  `noise_proba`, the extra last column of `predict_proba` and the `-1` that `predict` and `sample` returned for noise. Models saved with `noise=True`
+  can no longer be loaded (`load` and `load_state_dict` raise a `ValueError` that says so), because loading them without the component would
+  silently change their predictions.
+- The `noise_label` argument of `silhouette_score`, `davies_bouldin_index`, `calinski_harabasz_score`, `dunn_index`, `wb_index` and
+  `wemmert_gancarski_index` (it dropped the noise rows and rescaled the result by `(n - n_noise) / n`; drop the rows yourself). `dbcv` keeps its
+  `noise_label` (default `-1`): counting the noise points in the denominator is part of that index's definition, and `HDBSCAN` output is what it is for.
+- The noise-component section of the "Noise, Missing Values and Conditioning" tutorial, whose remaining sections went with the missing-value tutorial (see below), and the
+  noise parts of the metrics and sampling tutorials.
+
+**Missing-value EM is removed** (it was added in 0.4.1). Incomplete data is better handled before the mixture sees it, and the feature made every
+E-step and M-step carry a second code path.
+
+- `GaussianMixture(missing='em')` and `impute()`: the constructor no longer takes `missing` (passing it raises `TypeError`), and `NaN` in `X` now always raises
+  `ValueError` in `fit`, `partial_fit`, `predict`, `score_samples` and the rest. Saved models and state dicts that carry a `missing` entry still load; the entry is ignored.
+  Fits on finite data are unchanged, bit for bit.
+- The missing-values tutorial (the old 13). The marginal and conditional distributions it also covered stay: `GaussianMixture.marginal`, `condition` and
+  `ConditionalGaussianMixture` are documented on their [API page](https://adriansousapoza.github.io/tgmm/api/conditional-gaussian-mixture/); the old tutorial URLs redirect there.
+  Fill or drop incomplete rows before fitting (for example with scikit-learn's imputers); a per-entry weight of 0 (`sample_weight` of shape `(n_samples, n_features)`, diagonal
+  and spherical covariances) is the way to make a finite but untrusted entry invisible to the fit.
+
+### Changed
+
+- `n_components_history_` of the unbounded Gibbs sampler now counts the *active* tables of every sweep (expected point count above `weight_threshold`, the rule `n_components_` applies, as the docstring
+  always said), not every table. With the default `weight_threshold=1` the difference is the tables with a single point; with `weight_threshold=0.05 * n_samples` the history is the number of large tables per sweep.
+- `tqdm` is no longer a dependency (nothing used it).
+- **Tutorials 10 and 12 are rewritten.** Tutorial 10 (Dirichlet process mixtures) now uses the four default blobs like the other tutorials, explains the model and the sampler, shows how to define the
+  prior (what a very restrictive and a very loose prior do), and has one video: 100 sweeps of the sampler from a single cluster, which ends on the best number of clusters, four. With the sampler started from one
+  cluster, `weight_threshold` at 5% of the points and the default prior it finds the four blobs. The 10-dimensional, many-cluster comparisons moved out of it. Tutorial 12 (model selection) is a guide to
+  which Gaussian mixture to use, with one experiment each for the number of points, the dimension, many components, noise and non-Gaussian data (`scripts/make_assets/make_model_selection_tables.py`).
+  The collapsed Gibbs sampler gained a private hook (`GaussianMixture._gibbs_hook`, not API) that records a run without changing it.
+- **One way to bound or fix the weights, means and covariances.** `weight_bounds`, `mean_bounds` and `covariance_bounds` each take `(lower, upper)` with `None` for
+  a side that stays open, or a dict: `{'lower': lo}`, `{'upper': hi}`, `{'lower': lo, 'upper': hi}` or `{'fixed': value}`. Every entry can be given per component
+  (a `(n_components,)` tensor for the weights and the covariance bounds, a `(n_components, n_features)` tensor for the means), so each component has its own box.
+  `fixed_weights` is deprecated: use `weight_bounds={'fixed': weights}` (it still works and warns). A fixed covariance bound pins the variances (the eigenvalues
+  for `'full'`, so `v * I`); a covariance *matrix* is held with `frozen_covariances`. `covariance_bounds` works for the six classic covariance types and not for
+  the 8 GPCM codes whose volume, shape or orientation is shared across components (a clipped covariance would leave that structure).
+- `plot_gmm` leaves the "Component 1 ... K" entries out of the legend when the components are not drawn in different colours (unfilled ellipses, or one shared
+  `ellipse_colors` colour): they would be K identical swatches. The `[1σ, 2σ, 3σ]` and `Component Mean` entries stay, and filled ellipses keep their entries.
+
+### Fixed
+
+An audit of `ClusteringMetrics` against scikit-learn and independent brute-force implementations (the supervised scores, Silhouette, Davies-Bouldin,
+Calinski-Harabasz, WB, Wemmert-Gancarski and Dunn agree to float64 rounding; BIC/AIC/ICL match an independent computation) found:
+
+- `dbcv`: the density sparseness of a cluster was the largest edge of its minimum spanning tree. The index takes the largest *internal* edge, one whose two
+  endpoints both have degree >= 2, so a single far-out leaf point cannot dominate; with no internal edge it falls back to the largest edge. DBCV values
+  change (for the true partition of the two-moons test data, from -0.05 to +0.48; the old value was too low whenever an outlying point attached as a leaf).
+  `dbcv` now reproduces `hdbscan.validity.validity_index` to rounding (30 partitions checked, largest difference 1e-14), including that implementation's
+  tie convention for the spanning tree. The mutual-reachability tree has many tied weights, so DBCV is only defined up to the choice of tree (Beer et al.,
+  2025, arXiv:2503.00127): the value can differ by several tenths between valid trees and implementations. It also computes in float64 now (the core
+  distance overflowed float32 for ~40 features).
+- `dunn_index` on float32 data was off by up to 1% (a relative error of 1e-2 on the tutorial data) because `torch.cdist`'s default matrix-product formula loses small
+  distances to rounding and the index is a minimum over pairs; it now uses the direct computation (1e-7).
+- `metric='cosine'` computed `1 - cos` in the data's dtype, which is rounding noise (even negative) for near-parallel points in float32 and made
+  `dunn_index(..., metric='cosine')` wrong by orders of magnitude; it is now computed in float64 and clamped at 0.
+- The internal indices (`silhouette_score`, `davies_bouldin_index`, `calinski_harabasz_score`, `wb_index`, `wemmert_gancarski_index`, `dunn_index`) returned
+  `nan` when `n_components` named an id that no point carries (for example a mixture component that is never the arg-max, which `evaluate_clustering` hits)
+  and failed with an obscure `IndexError` when it was smaller than the number of distinct labels. The clusters are now always the distinct labels, an unused id
+  is ignored and too few `n_components` raises a `ValueError`.
+- Degenerate inputs follow scikit-learn: every point coincident gives Silhouette 0, Davies-Bouldin 0 and Calinski-Harabasz 1 (they returned `nan`), and two
+  coincident centroids no longer make Davies-Bouldin infinite. Wemmert-Gancarski is 0 (not 1) for indistinguishable clusters.
+- `evaluate_clustering` ignored metric names it did not know (the tutorial asked for `bic_score` and `aic_score` and silently got nothing); it now raises a
+  `ValueError` listing the valid names.
+
+### Fixed (semi-supervised fitting)
+
+- Semi-supervised and positive-unlabeled fits (`fit(X, labels=...)` with `-1` rows, `PositiveUnlabeledMixture`) now start from the labeled rows. Before, the
+  unsupervised start (k-means by default) was used as it came, so component `k` was forced to be class `k` wherever its initial mean sat, and a few labels
+  could leave the fit *worse* than unsupervised EM: on the four default blobs, 5% labeled rows gave an adjusted Rand index of 0.57 on average over the k-means
+  seeds (as low as 0.24) against 0.82 unsupervised. The initial components are now matched to the classes (Hungarian assignment on the labeled rows) and a class
+  with one component starts at the mean (and, with more labeled rows than features, the covariance) of its labeled rows; the same fits give 0.81 to 0.82 for
+  1%, 5%, 10% and 20% labeled rows. Explicit `init_means`, `init_weights` and `init_covariances` tensors are used as given.
+
 ### Changed (documentation)
 
+- Tutorial 7 is now "Metrics, Scores and Distances", in this order: information criteria, unsupervised indices, supervised scores (the confusion matrix and
+  classification report first, because the pair-counting scores reuse their vocabulary), and a new section comparing distributions. The scikit-learn comparison
+  table moved to the new Appendix A2, Benchmarks Against Other Packages (`notebooks/a2_benchmarks.py`), which checks the Gaussian mixture (log-likelihood, BIC/AIC/ICL, EM from the same start), the
+  indices, the scores and the distances against scikit-learn, torchmetrics, hdbscan, POT, GeomLoss, scipy and pomegranate on identical inputs. The docs build needs
+  those packages (`docs/requirements.txt`); a missing one leaves its columns empty.
+- Metrics: the Simpson, Campello & Stojanovski benchmark is cited as published (2026, *Statistical Analysis and Data Mining*) and described as the paper does:
+  Silhouette, Calinski-Harabasz (VRC), WB, Wemmert-Gancarski and DBCV were among the best overall, Dunn 25th of 26 by mean correlation on its Type 1 datasets.
+  The Wemmert-Gancarski index is in [0, 1], not [0, infinity); the supervised scores accept any integer label ids (negative or non-contiguous); the NMI normalization conventions (arithmetic, Manning et al.; geometric, Strehl & Ghosh) are stated; the originals of every index (Rousseeuw,
+  Davies & Bouldin, Calinski & Harabasz, Zhao & Fränti, Wemmert et al., Dunn, Rand, Hubert & Arabie, Fowlkes & Mallows, ...) are cited in the docstrings and the
+  tutorial's references.
 - The documentation is now one set of tutorials (marimo notebooks) plus the API reference. The separate user guide and the
   in-browser explainers are gone; their content was merged into the tutorials, and the old URLs redirect.
-- Tutorials are reordered and renumbered (19 notebooks): 01 Introduction (EM videos; the blob designer is at the end), 02 Covariance types,
-  03 Initialization (new), 04 Priors (MAP and NIW, merged), 05 Sampling, 06-14 the rest in order, 15 Semi-supervised and PU fitting,
-  16 Noise, missing values and conditioning, 17 Constraints, frozen components and sample weights (new), and two algorithm
-  walk-throughs, 18 k-means++ seeding and 19 k-means (Lloyd), with step-by-step videos. The default four-blob dataset lives in
-  `notebooks/tutorial_data.py`; every notebook's interactive controls live in a final "Try it yourself" section.
+- Tutorials are reordered and renumbered (12 tutorials and two appendices): 01 Introduction (EM videos; the blob designer is at the end), 02 Covariance types,
+  03 Initialization (new), 04 Priors (MAP and NIW, merged), 05 Constraints, frozen components and sample weights (new; right after the priors, because it is
+  the other way of telling the fit what you know), 06 Sampling, 07 Metrics and evaluation (the mixtures with 1 to 9 components, then the
+  information criteria, the unsupervised indices and the supervised scores), 08 EM variants (CEM, SEM, DAEM, SAEM, online EM and gradient EM, each compared with EM through its
+  responsibilities on the 1-D example of the introduction, one video each, and a table of all variants at the end), 09 Supervised, semi-supervised and PU fitting (all on the
+  four default blobs: every class is one blob, and the positive class of the PU example is one blob with labels for a fifth of it), 10 Dirichlet process mixtures, 11 HDBSCAN,
+  12 Model selection; Appendix A1, k-means++ and k-means (Lloyd), with
+  step-by-step videos, and Appendix A2, benchmarks against other packages. The default four-blob dataset lives in `notebooks/tutorial_data.py`;
+  every notebook's interactive controls live in a final "Try it yourself" section.
+- The PCA plotting tutorial is removed (the plotting API page and the `plot_gmm` docstrings say how to project means and covariances); its old URLs redirect to the plotting API page.
+- The Visualization tutorial is gone: the [`plot_gmm` API reference](https://adriansousapoza.github.io/tgmm/api/plotting/) documents every option
+  (the docstring was rewritten to match the signature, and has examples). Its old URL redirects there.
+- Tutorials that belong together are one notebook each, and the old URLs redirect to them: EM variants (07, which compares CEM, SEM, DAEM, SAEM, online EM and gradient EM
+  with EM on the same data), supervised and semi-supervised fitting with positive-unlabeled learning (08), and
+  k-means++ seeding with k-means (15).
 - Every tutorial page links to an interactive (molab) version of the notebook.
 - Tutorial data: the default four-blob dataset is the one the tutorials always showed. An earlier `generate_gmm_data` sampled with
   `Z @ cov`, so the matrices requested then (`1.0*I`, `0.5*I`, `[[2, 0], [0, 0.5]]`, `[[0.2, 0.5], [0.5, 2]]`) really produced
