@@ -4,8 +4,7 @@ DBCV (Moulavi et al. 2014) tests for ClusteringMetrics.dbcv.
 The reference implementation below is written independently of
 tgmm.metrics.ClusteringMetrics.dbcv (own distance computation via
 scipy.spatial.distance.cdist, own degree/internal-node/DSC/DSPC/V/weighting
-math) from the same algorithmic description in
-docs/superpowers/specs/2026-10-14-phase1-metrics-model-selection-design.md.
+math) from the algorithmic description of the index.
 
 It deliberately *shares* the MST primitive (tgmm.hdbscan.prim_mst) with the
 production implementation rather than using, say,
@@ -17,12 +16,19 @@ with tied edge weights can have multiple equally-minimal spanning trees
 with different topologies (different internal-vs-leaf node sets), so two
 *independently-but-correctly* implemented MST algorithms can legitimately
 produce different valid MSTs and therefore different DBCV values on the
-exact same ties -- verified directly (scipy's MST and prim_mst gave the
-same total tree weight, 56.150451..., for an identical graph, but
-different internal-node counts, 17 vs 11). Sharing the MST step isolates
-the test to what's actually novel in DBCV -- the core-distance, DSC/DSPC/V,
-and noise-weighting formulas -- rather than failing on an MST tie-breaking
-difference that doesn't indicate either implementation is wrong.
+exact same ties (Beer et al. 2025, arXiv:2503.00127). Sharing the MST step
+isolates the test to what's actually novel in DBCV -- the core-distance,
+DSC/DSPC/V, and noise-weighting formulas -- rather than failing on an MST
+tie-breaking difference that doesn't indicate either implementation is wrong.
+
+The tie convention itself (each point hangs from the lowest-index tied point already in the tree) is the one of
+`hdbscan.validity.validity_index`, so `test_dbcv_matches_the_hdbscan_reference_implementation` checks the whole index
+against that package when it is installed.
+
+DSC is the largest weight among the *internal* MST edges, the ones whose two
+endpoints both have degree >= 2 (the subgraph induced by the internal nodes);
+with no internal edge it is the largest MST edge, as in
+`hdbscan.validity.validity_index`.
 """
 import numpy as np
 import pytest
@@ -61,14 +67,24 @@ def dbcv_reference(X: np.ndarray, labels: np.ndarray, noise_label=-1) -> float:
         mreach = np.maximum(np.maximum(core[:, None], core[None, :]), D)
         np.fill_diagonal(mreach, 0.0)
 
-        mst_edges = prim_mst(torch.tensor(mreach, dtype=torch.float64))
-        dsc = mst_edges[:, 2].max()
+        mst_edges = prim_mst(torch.tensor(mreach, dtype=torch.float64)).copy()
+        # tie convention of hdbscan.validity: each point hangs from the lowest-index tied point already in the tree
+        in_tree = np.zeros(nc, dtype=bool)
+        in_tree[int(mst_edges[0, 0])] = True
+        for e in range(len(mst_edges)):
+            child = int(mst_edges[e, 1])
+            mst_edges[e, 0] = np.where(in_tree & np.isclose(mreach[child], mst_edges[e, 2]))[0][0]
+            in_tree[child] = True
+        u, v = mst_edges[:, 0].astype(int), mst_edges[:, 1].astype(int)
+        weights = mst_edges[:, 2]
 
         degree = np.zeros(nc)
-        for u, v, _w in mst_edges:
-            degree[int(u)] += 1
-            degree[int(v)] += 1
+        for a, b in zip(u, v):
+            degree[a] += 1
+            degree[b] += 1
         internal = degree >= 2
+        internal_edge = internal[u] & internal[v]
+        dsc = weights[internal_edge].max() if internal_edge.any() else weights.max()
         if not internal.any():
             internal = np.ones(nc, dtype=bool)
 
@@ -167,3 +183,46 @@ def test_dbcv_prefers_correct_2moons_partition_over_kmeans():
     dbcv_true = ClusteringMetrics.dbcv(X, true_labels, noise_label=None)
     dbcv_kmeans = ClusteringMetrics.dbcv(X, kmeans_labels, noise_label=None)
     assert dbcv_true > dbcv_kmeans
+
+
+def test_dbcv_float32_high_dimension_is_finite_and_matches_float64():
+    # d(x, y)^-d overflows float32 for ~40 features; dbcv computes in float64.
+    X, labels = _make_blobs(seed=3, n_per=30, d=40, spread=1.0, center_scale=3.0)
+    f32 = ClusteringMetrics.dbcv(torch.tensor(X, dtype=torch.float32), torch.tensor(labels), noise_label=None)
+    f64 = ClusteringMetrics.dbcv(torch.tensor(X, dtype=torch.float64), torch.tensor(labels), noise_label=None)
+    assert np.isfinite(f32)
+    assert f32 == pytest.approx(f64, abs=1e-4)
+
+
+def test_dbcv_density_sparseness_ignores_a_far_leaf_point():
+    # One far-out point attached to a cluster is a leaf of its MST, so it must not dominate the cluster's sparseness
+    # the way it would if DSC were the largest of *all* MST edges.
+    rng = np.random.RandomState(5)
+    a = rng.randn(60, 2)
+    b = rng.randn(60, 2) + np.array([12.0, 0.0])
+    X = np.concatenate([a, b])
+    labels = np.array([0] * 60 + [1] * 60)
+    clean = ClusteringMetrics.dbcv(torch.tensor(X), torch.tensor(labels), noise_label=None)
+    X_out = np.concatenate([X, np.array([[0.0, 9.0]])])
+    out = ClusteringMetrics.dbcv(torch.tensor(X_out), torch.tensor(np.append(labels, 0)), noise_label=None)
+    assert out > clean - 0.1
+
+
+def test_dbcv_matches_the_hdbscan_reference_implementation():
+    # hdbscan is only a test-time oracle (it is not a dependency of tgmm)
+    validity = pytest.importorskip("hdbscan.validity")
+    validity_index = validity.validity_index
+    from sklearn.cluster import KMeans
+    from sklearn.datasets import make_blobs, make_moons
+
+    cases = []
+    for seed in range(4):
+        X, y = make_blobs(n_samples=200, centers=3 + seed % 2, n_features=2 + 3 * (seed % 2), cluster_std=1.0 + 0.5 * seed, random_state=seed)
+        cases += [(X, y), (X, KMeans(3, n_init=2, random_state=0).fit_predict(X))]
+    X, y = make_moons(300, noise=0.07, random_state=1)
+    noisy = y.copy()
+    noisy[np.random.RandomState(0).rand(300) < 0.1] = -1
+    cases += [(X, y), (X, noisy)]
+    for X, y in cases:
+        got = ClusteringMetrics.dbcv(torch.tensor(X), torch.tensor(y))
+        assert got == pytest.approx(validity_index(X.astype(float), y), abs=1e-9)

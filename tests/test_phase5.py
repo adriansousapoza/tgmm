@@ -302,3 +302,78 @@ class TestPositiveUnlabeledMixture:
         # The positive block's mean should be close to the labeled positives' mean.
         pos_mean = X[positive_mask].mean(dim=0)
         assert torch.allclose(pu.model_.means_[-1], pos_mean, atol=2.0)
+
+
+# ===========================================================================
+# The initial components are matched to the classes through the labeled rows
+# ===========================================================================
+def _four_blobs(seed=0):
+    from tgmm import generate_gmm_data
+    centers = [torch.tensor([0.0, 2.0]), torch.tensor([2.0, -2.0]), torch.tensor([0.0, 0.0]), torch.tensor([2.0, 2.0])]
+    covs = [torch.eye(2), 0.25 * torch.eye(2), torch.tensor([[4.0, 0.0], [0.0, 0.25]]), torch.tensor([[0.29, 1.1], [1.1, 4.25]])]
+    return generate_gmm_data([c.numpy() for c in centers], [c.numpy() for c in covs], [800, 200, 1000, 1000], device='cpu', random_state=seed)
+
+
+class TestInitialComponentsMatchTheClasses:
+    def test_a_few_labels_do_not_make_the_default_fit_worse_than_unsupervised_em(self):
+        # Before the match, k-means cluster k was forced to be class k wherever it sat: with 5% labeled rows the adjusted Rand index
+        # was 0.57 on average (as low as 0.24) over the k-means seeds, against 0.82 unsupervised.
+        X, y = _four_blobs()
+        aris = []
+        for seed in range(6):
+            labels, _ = _partial_labels(y, 0.05, 100 + seed)
+            gmm = GaussianMixture(n_components=4, random_state=seed).fit(X, labels=labels)
+            aris.append(ClusteringMetrics.adjusted_rand_score(y, gmm.predict_class(X)))
+        assert min(aris) > 0.78, aris
+
+    def test_the_initial_means_follow_the_labeled_rows(self):
+        # three well-separated blobs: whatever order k-means finds them in, component k must start on the blob that class k labels
+        gen = torch.Generator().manual_seed(0)
+        centers = torch.tensor([[0.0, 0.0], [12.0, 0.0], [0.0, 12.0]])
+        X = torch.cat([torch.randn(200, 2, generator=gen) + c for c in centers])
+        y = torch.arange(3).repeat_interleave(200)
+        labels, _ = _partial_labels(y, 0.05, 1)
+        checked = 0
+        for seed in range(8):
+            gmm = GaussianMixture(n_components=3, random_state=seed, max_iter=1).fit(X, labels=labels)
+            if not all(float((gmm.initial_means_ - c).norm(dim=1).min()) < 2.0 for c in centers):
+                continue  # k-means itself merged two blobs for this seed: nothing to match
+            checked += 1
+            for k in range(3):
+                assert int((gmm.initial_means_ - centers[k]).norm(dim=1).argmin()) == k, seed
+        assert checked >= 4
+
+    def test_explicit_initial_tensors_keep_the_users_component_order(self):
+        X, y = _four_blobs()
+        labels, _ = _partial_labels(y, 0.1, 3)
+        means = torch.tensor([[5.0, 5.0], [-5.0, 5.0], [-5.0, -5.0], [5.0, -5.0]])
+        gmm = GaussianMixture(n_components=4, init_means=means, random_state=0, max_iter=1).fit(X, labels=labels)
+        assert torch.allclose(gmm.initial_means_.double(), means.double())
+
+    def test_a_class_with_two_components_takes_two_initial_components(self):
+        # classes A (one blob), B (two blobs, two components) and C (one blob), four well-separated blobs on a line
+        gen = torch.Generator().manual_seed(0)
+        centers = torch.tensor([[0.0, 0.0], [12.0, 0.0], [24.0, 0.0], [36.0, 0.0]])
+        X = torch.cat([torch.randn(150, 2, generator=gen) + c for c in centers])
+        y = torch.tensor([0, 1, 1, 2]).repeat_interleave(150)
+        labels, _ = _partial_labels(y, 0.08, 2)
+        checked = 0
+        for seed in range(8):
+            gmm = GaussianMixture(n_components=4, components_per_class={0: 1, 1: 2, 2: 1}, random_state=seed, max_iter=1).fit(X, labels=labels)
+            assert gmm.class_of_component_.tolist() == [0, 1, 1, 2]
+            if not all(float((gmm.initial_means_ - c).norm(dim=1).min()) < 2.0 for c in centers):
+                continue  # k-means itself merged two blobs for this seed
+            checked += 1
+            nearest = [int((centers - m).norm(dim=1).argmin()) for m in gmm.initial_means_]
+            assert nearest[0] == 0 and nearest[3] == 3 and sorted(nearest[1:3]) == [1, 2], (seed, nearest)
+        assert checked >= 3
+
+    def test_a_class_with_one_component_starts_at_the_mean_of_its_labeled_rows(self):
+        X, y = _four_blobs()
+        labels, _ = _partial_labels(y, 0.1, 3)
+        gmm = GaussianMixture(n_components=4, random_state=2, max_iter=1).fit(X, labels=labels)
+        for k in range(4):
+            assert torch.allclose(gmm.initial_means_[k].double(), X[labels == k].double().mean(0), atol=1e-5)
+        # the covariance of a class with more labeled rows than features is the covariance of those rows (plus reg_covar)
+        expected = torch.cov(X[labels == 0].double().T) + gmm.reg_covar * torch.eye(2, dtype=torch.float64)
+        assert torch.allclose(gmm.initial_covariances_[0].double(), expected, atol=1e-4)

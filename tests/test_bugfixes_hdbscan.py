@@ -5,7 +5,6 @@ Convention note: tgmm's ``min_samples=k`` counts the point itself (as in Campell
 package counts neighbours *excluding* the point, so ``tgmm min_samples=k`` corresponds to reference
 ``min_samples=k-1`` (reference outputs below were produced that way, with ``algorithm='generic'``).
 """
-import json
 import os
 
 import numpy as np

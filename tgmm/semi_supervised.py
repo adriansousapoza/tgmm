@@ -226,7 +226,7 @@ class PositiveUnlabeledMixture:
             # block-local mixing weight (1.0 for a one-component block) must NOT be copied into `weights_`: the
             # weights keep updating and sum to 1 (this was a bug of the earlier hook-based implementation).
             model.frozen_components = tuple(range(self.n_components_negative, n_total))
-            fixed_snapshot = {k: v for k, v in positive_snapshot.items() if k not in ('weights_', 'noise_weight_')}
+            fixed_snapshot = {k: v for k, v in positive_snapshot.items() if k != 'weights_'}
 
             def hook(X_full, resp):
                 if resp is None:

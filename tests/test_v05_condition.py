@@ -111,12 +111,7 @@ def test_marginal_requires_fitted_model():
         GaussianMixture(n_components=2, n_features=3).marginal([0])
 
 
-def test_marginal_and_condition_reject_noise_and_gibbs():
-    noisy = GaussianMixture(n_components=2, n_features=3, noise=True)
-    with pytest.raises(NotImplementedError, match='noise'):
-        noisy.marginal([0])
-    with pytest.raises(NotImplementedError, match='noise'):
-        noisy.condition(torch.zeros(1, 1), [0])
+def test_marginal_and_condition_reject_gibbs():
     X = _data()
     mp, mpp, cp, dfp = GaussianMixture.suggest_priors(X, n_components=3)
     gibbs = GaussianMixture(n_components=None, mean_prior=mp, mean_precision_prior=mpp, covariance_prior=cp,
@@ -296,16 +291,3 @@ def test_condition_float32_and_dtype_device_honoured():
     assert cond.means_.dtype == torch.float32 and cond.weights_.dtype == torch.float32
     assert cond.mean().device == X.device
     assert g.marginal([0, 1]).means_.dtype == torch.float32
-
-
-def test_condition_after_missing_em_fit():
-    X = _data()
-    Xn = X.clone()
-    mask = torch.rand(Xn.shape, generator=torch.Generator().manual_seed(1)) < 0.1
-    mask[:, 0] = False
-    Xn[mask] = float('nan')
-    g = GaussianMixture(n_components=3, covariance_type='full', missing='em', random_state=0, max_iter=60,
-                        device='cpu').fit(Xn)
-    cond = g.condition(X[:5, :2], [0, 1])
-    assert cond.mean().shape == (5, 2)
-    assert g.marginal([0, 1]).missing == 'em'

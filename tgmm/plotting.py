@@ -1,13 +1,22 @@
 """
-Improved plotting module for Gaussian Mixture Models.
+Plotting for Gaussian mixtures.
 
-This module provides clean, intuitive plotting functions for GMM visualization
-with clear parameter control instead of confusing 'modes'.
+`plot_gmm` draws a two-dimensional mixture -- the data, the covariance ellipses of the components and their means -- from any fitted tgmm
+model or, through `gmm_proxy`, from raw means and covariances. The other public names support it:
 
-Importing this module (or `tgmm`, which imports it) applies a seaborn-based
-theme process-wide via `sns.set_theme()`, so every matplotlib/seaborn plot in
-the process -- not just `plot_gmm()` calls -- picks up the same look and the
-same categorical color order.
+- `confidence_ellipse_std_devs`: turns confidence levels (0.95) into the ellipse radii `plot_gmm` expects.
+- `gmm_proxy`: parameters that were never fitted (e.g. the true components behind synthetic data), as a ``gmm=`` argument.
+- `dynamic_figsize`: figure size for a grid of axes.
+- `match_predicted_to_true_labels`, `compute_label_mapping`: Hungarian matching of predicted clusters to true labels.
+- `CATEGORICAL_PALETTE`, `SEQUENTIAL_CMAP`, `STATUS_CRITICAL`, `STATUS_OK`: the colors every plot uses.
+
+The plots are two-dimensional. For more features, project the data and the fitted means and covariances first: a PCA projection y = A(x - mean) maps N(mu, Sigma) exactly to N(A(mu - mean), A Sigma A^T) (the Dirichlet-process tutorial does this).
+
+Theme
+-----
+Importing this module (or `tgmm`, which imports it) applies a seaborn-based theme process-wide via `sns.set_theme()`, so every
+matplotlib/seaborn plot in the process -- not just `plot_gmm()` calls -- picks up the same look (300 dpi, 16 pt titles, the same categorical
+color order). Set ``plt.rcParams`` after the import to change it.
 """
 
 import torch
@@ -54,6 +63,8 @@ except ValueError:
 # Status color for "this is wrong", kept visually distinct from the
 # categorical red (slot 8) so a misclassified point never reads as "cluster 8".
 STATUS_CRITICAL = '#d03b3b'
+# Status color for "this is right" (`plot_gmm(correct_color=STATUS_OK)`), a green apart from the palette's greens.
+STATUS_OK = '#2e9e5b'
 
 ##############################################################################
 # Theme
@@ -116,6 +127,7 @@ def plot_gmm(
     cluster_colors=CATEGORICAL_PALETTE,  # Can be colormap name, single color, or list of colors
     show_incorrect_predictions=False,  # replaces 'outliers' mode
     incorrect_color=STATUS_CRITICAL,  # color for misclassified points when show_incorrect_predictions=True
+    correct_color=None,  # one color for all correctly classified points (None: each cluster's own color)
 
     # Continuous coloring (replaces 'continuous' mode)
     log_probs=None,
@@ -158,146 +170,173 @@ def plot_gmm(
     legend_labels=None,
 ):
     """
-    Plot Gaussian Mixture Model results with fine-grained control.
-    
-    Supports 2D data visualization with comprehensive styling options.
-    
+    Plot a 2-D Gaussian mixture: the data, one set of covariance ellipses per component, and the component means.
+
+    Works with any fitted `tgmm` mixture and with hand-made parameters (see `gmm_proxy`). Everything is optional except the data: with
+    ``gmm=None`` only the points are drawn. The data must have exactly two features; for more, project first (a PCA projection y = A(x - mean) maps N(mu, Sigma) exactly to N(A(mu - mean), A Sigma A^T); the Dirichlet-process tutorial does this).
+
     Parameters
     ----------
     X : array-like, shape (n_samples, 2)
-        The input data points to plot. Must be 2D data.
-    gmm : fitted GMM object, optional
-        A fitted Gaussian Mixture Model with predict(), means\\_, covariances\\_, etc.
-    
-    Data Points
-    -----------
+        The data points. A NumPy array, a list or a (CPU or GPU) tensor.
+    gmm : fitted mixture, optional
+        Anything with ``n_components``, ``means_``, ``covariances_``, ``weights_``, ``covariance_type`` and ``predict(X)``: a fitted
+        `GaussianMixture`, or a `gmm_proxy` for parameters that were never fitted. Without it only the points are drawn, colored by
+        ``true_labels`` if those are given.
     show_points : bool, default=True
-        Whether to show the data points.
-    point_size : float, default=10
-        Size of data points.
-    point_alpha : float, default=0.6
-        Transparency of data points.
+        Whether to draw the data points.
+    point_size : float, default=5
+        Marker size of the points (``s`` of ``Axes.scatter``).
+    point_alpha : float, default=0.5
+        Transparency of the points.
     point_color : str or array-like, default='auto'
-        Color specification for points. Options:
-        - 'auto': Use cluster colors if color_by_cluster=True or true_labels is provided, else black
-        - 'black': All points black
-        - colormap name: Use specified colormap to color points (e.g., 'viridis', 'plasma')
-        - single color: Use single color for all points (e.g., 'red', '#FF0000')
-        - array-like: Custom colors/values for each point
-    
-    Clustering
-    ----------
-    color_by_cluster : bool, default=True
-        Whether to color points by their cluster assignment.
-    true_labels : array-like, optional
-        Ground truth cluster labels for the data points X. These should be the 
-        correct/actual cluster assignments for each data point, not predictions.
-        Used for visualization comparison and accuracy assessment.
-    match_labels_to_true : bool, default=False
-        Whether to remap predicted labels to match true labels using Hungarian algorithm.
-        This helps align predicted cluster IDs with true cluster IDs for better visualization.
-    cluster_colors : str, list, or single color, default=CATEGORICAL_PALETTE
-        Color specification for clusters. Options:
-        - The default: `CATEGORICAL_PALETTE`, this module's fixed-order,
-          colorblind-safe 8-color palette (cycles if more than 8 clusters)
-        - Matplotlib colormap name (e.g., 'turbo', 'viridis')
-        - Single color for all clusters (e.g., 'red', '#FF0000', (1, 0, 0))
-        - List of specific colors (e.g., ['green', 'blue', 'red', 'yellow'])
-    show_incorrect_predictions : bool, default=False
-        Highlight incorrectly classified points in `incorrect_color` and correctly
-        classified points in their matched cluster's color (from `cluster_colors`).
-        Requires both true_labels and a fitted GMM model to compare predictions.
-    incorrect_color : str, default=STATUS_CRITICAL ('#d03b3b')
-        Color for misclassified points when show_incorrect_predictions=True.
-        Deliberately distinct from `CATEGORICAL_PALETTE`'s red (slot 8) so a
-        misclassified point never reads as "cluster 8".
+        How the points are colored when ``log_probs`` and ``show_incorrect_predictions`` do not decide it. One of:
 
-    Continuous Coloring
-    -------------------
-    log_probs : array-like, optional
-        Log-probability values (or other continuous values) to use for continuous
-        coloring of data points. Commonly used for log-likelihoods from GMM.
+        - ``'auto'``: one color per cluster when the points are colored by cluster (see ``color_by_cluster``), else black.
+        - a single color (``'black'``, ``'#ff0000'``, an RGB tuple): all points get it. Careful: a string that is also the name of a
+          matplotlib colormap, such as ``'gray'`` or ``'grey'``, is read as a colormap.
+        - a colormap name (``'viridis'``): with clusters, one color per cluster taken from the colormap; without, a gradient along the
+          row order of ``X``.
+        - an array with one color or value per point, or a list of colors (one per cluster).
+    color_by_cluster : bool, default=False
+        Color the points by the component the model assigns them to (``gmm.predict``), using ``cluster_colors``. Needs ``gmm``. Giving
+        ``true_labels`` turns it on as well (without ``gmm`` it colors the points by those labels).
+    true_labels : array-like, shape (n_samples,), optional
+        Ground-truth labels. Without ``gmm`` the points are colored by them. With ``gmm`` the points are still colored by the *model's*
+        components; ``true_labels`` then only matters together with ``match_labels_to_true`` or ``show_incorrect_predictions``.
+    match_labels_to_true : bool, default=False
+        Rename the predicted components to the true labels with the Hungarian algorithm before coloring (component indices are arbitrary,
+        so without this the colors of a fit and of the truth do not line up). The ellipses follow the same renaming.
+    cluster_colors : str, list or color, default=CATEGORICAL_PALETTE
+        Colors of the clusters: a list of colors (cycled if there are more clusters), a colormap name or a single color. The default is
+        this module's fixed-order, colorblind-safe 8-color palette.
+    show_incorrect_predictions : bool, default=False
+        Color the points the model assigns to the wrong cluster in ``incorrect_color`` and the rest in their cluster's color. Needs both
+        ``true_labels`` and ``gmm`` (it is ignored otherwise); use it with ``match_labels_to_true=True``, since otherwise the arbitrary
+        component indices are compared with the labels.
+    incorrect_color : str, default=STATUS_CRITICAL ('#d03b3b')
+        Color of misclassified points. Deliberately different from the palette's red, so a wrong point never reads as "cluster 8".
+    correct_color : color or None, default=None
+        With ``show_incorrect_predictions``, draw every correctly classified point in this one color (e.g. ``STATUS_OK``) under a single
+        ``"Correct"`` legend entry, instead of in its cluster's color, so the figure only shows right (this color) against wrong
+        (``incorrect_color``). Combine it with a single ``ellipse_colors`` color to keep the ellipses neutral. ``None`` keeps the cluster colors.
+    log_probs : array-like, shape (n_samples,), optional
+        One value per point (typically ``gmm.score_samples(X)``) to color the points continuously. Takes precedence over every other way
+        of coloring the points. The colorbar is drawn when ``legend=True``.
     colormap : str or Colormap, default=SEQUENTIAL_CMAP
-        Colormap for continuous values -- this module's single-hue (blue),
-        light-to-dark sequential ramp by default. Accepts any matplotlib
-        colormap name or Colormap object.
+        Colormap of ``log_probs``: a matplotlib colormap name or object. The default is this module's single-hue blue ramp.
     colorbar_label : str, default='Log Probability'
-        Label for the colorbar.
-    
-    Component Ellipses
-    ------------------
+        Label of the colorbar.
     show_ellipses : bool, default=True
-        Whether to show confidence ellipses for components.
-    ellipse_std_devs : list, default=[1, 2]
-        Standard deviations for ellipse boundaries.
-    ellipse_alpha : float, default=0.3
-        Transparency of ellipses.
-    ellipse_colors : str, list, single color, or 'auto', default='auto'
-        Colors for ellipses. Options:
-        - 'auto': Use same colors as clusters
-        - Matplotlib colormap name (e.g., 'turbo', 'viridis')  
-        - Single color for all ellipses (e.g., 'red', '#FF0000')
-        - List of specific colors (e.g., ['green', 'blue', 'red'])
+        Draw the covariance ellipses of the components (needs ``gmm``).
+    ellipse_std_devs : list of float, default=[1, 2, 3]
+        One ellipse per entry and component, with semi-axes of that many standard deviations. In two dimensions 1, 2 and 3 standard
+        deviations enclose 39%, 86% and 99% of a component's mass; `confidence_ellipse_std_devs` turns confidence levels
+        (``0.95``) into the matching values. Later entries are drawn slightly more transparent.
+    ellipse_alpha : float, default=0.5
+        Transparency of the filled ellipses.
+    ellipse_colors : str, list, color or 'auto', default='auto'
+        Fill colors of the ellipses: ``'auto'`` uses ``cluster_colors``, so the ellipses match points colored by cluster; otherwise a list
+        of colors, a colormap name or a single color. Only the fill is colored; see ``ellipse_fill``.
     ellipse_fill : bool, default=True
-        Whether ellipses should be filled.
+        Fill the ellipses with ``ellipse_colors``. Unfilled ellipses are all drawn with the same outline (``ellipse_line_color``), so
+        they are not told apart in the legend.
     ellipse_line_style : str, default='dotted'
-        Line style for ellipse boundaries.
+        Matplotlib line style of the ellipse outlines.
     ellipse_line_width : float, default=2
-        Line width for ellipse boundaries.
-    ellipse_line_color : str, default='#0b0b0b'
-        Color for ellipse boundary lines.
+        Line width of the outlines.
+    ellipse_line_color : color, default='#0b0b0b'
+        Color of the outlines (the same for every component).
     ellipse_line_alpha : float, default=0.5
-        Transparency for ellipse boundary lines (0=transparent, 1=opaque).
-    
-    Component Centers
-    -----------------
+        Transparency of the outlines.
     show_means : bool, default=True
-        Whether to show component means.
+        Draw the component means (needs ``gmm``).
     mean_marker : str, default='h'
-        Marker style for component means.
+        Marker of the means.
     mean_size : float, default=25
-        Size of mean markers.
-    mean_color : str, default='black'
-        Color of mean markers.
-    
-    Initial Means
-    -------------
+        Marker size of the means.
+    mean_color : color, default='black'
+        Color of the means.
     show_initial_means : bool, default=False
-        Whether to show initial means. If True, will automatically use gmm.initial\\_means\\_ 
-        if available from the fitted GMM model.
+        Also draw the means the fit started from (``gmm.initial_means_``). Nothing is drawn if the model has none.
     initial_mean_marker : str, default='H'
-        Marker style for initial means.
+        Marker of the initial means.
     initial_mean_size : float, default=25
-        Size of initial mean markers.
-    initial_mean_color : str, default='red'
-        Color of initial mean markers.
-    
-    Weight Visualization
-    --------------------
+        Marker size of the initial means.
+    initial_mean_color : color, default='red'
+        Color of the initial means.
     scale_alpha_by_weight : bool, default=False
-        Scale ellipse transparency by component weight.
+        Scale the transparency of each component's ellipses by its weight relative to the largest weight, so light ellipses are small
+        components.
     scale_size_by_weight : bool, default=False
-        Scale point/marker size by component weight.
-    
-    Styling
-    -------
-    ax : matplotlib.Axes, optional
-        Axes to plot on. If None, uses current axes.
+        Scale the marker size of each mean by its weight relative to the largest weight.
+    ax : matplotlib.axes.Axes, optional
+        Axes to draw on. The current axes (``plt.gca()``) if None.
     title : str, default='GMM Visualization'
-        Plot title.
+        Title of the axes.
     xlabel : str, default='Feature 1'
         X-axis label.
     ylabel : str, default='Feature 2'
         Y-axis label.
     legend : bool, default=True
-        Whether to show legend.
-    legend_labels : list, optional
-        Custom labels for legend entries.
-    
+        Draw a legend (and the colorbar of ``log_probs``). Its entries, in order, are: one per cluster for points colored by cluster
+        (``"Cluster k"``, plus ``"Incorrect"`` with ``show_incorrect_predictions``; with ``correct_color`` a single ``"Correct"`` instead of the
+        clusters), one per component for the ellipses (``"Component k"``), the ellipse levels (``"[1σ, 2σ, 3σ]"``), the means
+        (``"Component Mean"``) and the initial means (``"Initial Mean"``). The ``"Component k"`` entries are only added when the components
+        are drawn in different colors, that is, with filled ellipses of more than one color: unfilled ellipses (or one shared color)
+        would give identical swatches. A single filled component keeps its entry.
+    legend_labels : list of str, optional
+        Names for the ``"Cluster k"`` and ``"Component k"`` entries: ``legend_labels[k]`` names cluster k (after ``match_labels_to_true``,
+        true label k). Entries beyond the list keep the default text.
+
     Returns
     -------
-    ax : matplotlib.Axes
-        The axes object with the plot.
+    matplotlib.axes.Axes
+        The axes that were drawn on.
+
+    Raises
+    ------
+    ValueError
+        If ``X`` does not have exactly two columns, or if the points are to be colored by component but ``gmm.predict(X)`` returns None
+        (a `gmm_proxy` built without ``predicted_labels``).
+
+    See Also
+    --------
+    gmm_proxy : Draw components from raw means and covariances, e.g. the true ones behind synthetic data.
+    confidence_ellipse_std_devs : Standard-deviation multipliers for ellipses of given confidence levels.
+    dynamic_figsize : Figure size for a grid of axes.
+    match_predicted_to_true_labels : The Hungarian relabeling behind ``match_labels_to_true``.
+
+    Notes
+    -----
+    Importing `tgmm` applies a seaborn theme to matplotlib for the whole process (see the module docstring): figures are 300 dpi and
+    use 16 pt titles. Update ``plt.rcParams`` after the import for a different look.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from tgmm import GaussianMixture, plot_gmm, confidence_ellipse_std_devs
+    >>> X = torch.cat([torch.randn(200, 2), torch.randn(200, 2) + 4])
+    >>> y = torch.arange(400) // 200
+    >>> gmm = GaussianMixture(n_components=2, random_state=0).fit(X)
+
+    Data, ellipses and means (the points are black, the components get their own color):
+
+    >>> ax = plot_gmm(X, gmm=gmm)
+
+    Points colored by component, with the 50% and 95% regions instead of 1, 2 and 3 standard deviations:
+
+    >>> ax = plot_gmm(X, gmm=gmm, color_by_cluster=True,
+    ...               ellipse_std_devs=confidence_ellipse_std_devs([0.5, 0.95]))
+
+    Components named after the true classes, wrong points highlighted:
+
+    >>> ax = plot_gmm(X, gmm=gmm, true_labels=y, match_labels_to_true=True,
+    ...               show_incorrect_predictions=True, legend_labels=['class A', 'class B'])
+
+    Points colored by how likely the model finds them, with outlined ellipses:
+
+    >>> ax = plot_gmm(X, gmm=gmm, log_probs=gmm.score_samples(X), ellipse_fill=False)
     """
     if ax is None:
         ax = plt.gca()
@@ -318,8 +357,14 @@ def plot_gmm(
     gmm_weights = None
     
     if gmm is not None:
-        # Use 2D data for predictions
-        predicted_labels = gmm.predict(X).cpu()
+        # Predictions are only needed to color points by component or to flag incorrect ones. Skipping them otherwise saves an E-step and lets a
+        # `gmm_proxy` without `predicted_labels` still draw its ellipses and means.
+        if color_by_cluster or true_labels is not None or show_incorrect_predictions:
+            predicted_labels = gmm.predict(X)
+            if predicted_labels is None:
+                raise ValueError("`gmm.predict(X)` returned None, so the points cannot be colored by component. "
+                                 "For a `gmm_proxy`, pass `predicted_labels=`.")
+            predicted_labels = predicted_labels.cpu()
         n_components = gmm.n_components
         gmm_weights = ensure_tensor_on_cpu(gmm.weights_, dtype=torch.float32)
         
@@ -379,14 +424,21 @@ def plot_gmm(
             correct_mask = (final_labels == true_labels_tensor)
             incorrect_mask = ~correct_mask
 
-            unique_labels = torch.unique(true_labels_tensor).cpu()
-            for i, label_val in enumerate(unique_labels):
-                mask = correct_mask & (true_labels_tensor == label_val)
-                if mask.any():
-                    label_text = legend_labels[i] if legend_labels and i < len(legend_labels) else f"Cluster {label_val.item()+1}"
-                    ax.scatter(X[mask, 0], X[mask, 1],
-                              color=cluster_color_list[i], s=point_size, alpha=point_alpha,
-                              label=label_text, marker='.')
+            if correct_color is not None:
+                # one color for every correct point: the figure only separates right from wrong
+                if correct_mask.any():
+                    ax.scatter(X[correct_mask, 0], X[correct_mask, 1],
+                              color=correct_color, s=point_size, alpha=point_alpha,
+                              label='Correct', marker='.')
+            else:
+                unique_labels = torch.unique(true_labels_tensor).cpu()
+                for i, label_val in enumerate(unique_labels):
+                    mask = correct_mask & (true_labels_tensor == label_val)
+                    if mask.any():
+                        label_text = legend_labels[i] if legend_labels and i < len(legend_labels) else f"Cluster {label_val.item()+1}"
+                        ax.scatter(X[mask, 0], X[mask, 1],
+                                  color=cluster_color_list[i], s=point_size, alpha=point_alpha,
+                                  label=label_text, marker='.')
 
             ax.scatter(X[incorrect_mask, 0], X[incorrect_mask, 1],
                       c=incorrect_color, s=point_size, alpha=point_alpha,
@@ -441,9 +493,6 @@ def plot_gmm(
             except ValueError:
                 # Not a colormap name, treat as a single color
                 ax.scatter(X[:, 0], X[:, 1], c=point_color, s=point_size, alpha=point_alpha)
-            except ValueError:
-                # Not a colormap name, treat as a single color
-                ax.scatter(X[:, 0], X[:, 1], c=point_color, s=point_size, alpha=point_alpha)
         else:
             # Handle lists/arrays and other color specifications
             if isinstance(point_color, (list, tuple)) and len(point_color) != n_samples:
@@ -481,6 +530,19 @@ def plot_gmm(
         else:
             ellipse_color_list = create_colormap(ellipse_colors, n_components)
         
+        # A "Component k" legend entry only says something when component k is
+        # drawn in its own color. Unfilled ellipses all share one outline (and
+        # `ellipse_colors` can be a single color), so their entries would be
+        # identical swatches: leave them out. One filled component keeps its
+        # entry, because there the swatch does identify the patch.
+        def _color_slot(i):
+            return component_label_map.get(i, i) if component_label_map else i
+
+        components_distinguishable = ellipse_fill and (
+            n_components == 1
+            or len({tuple(to_rgba(ellipse_color_list[_color_slot(i)])) for i in range(n_components)}) > 1
+        )
+
         for i in range(n_components):
             mean_i = gmm_means_2d[i]
             cov_i = get_covariance_matrix(gmm, i)
@@ -488,7 +550,7 @@ def plot_gmm(
             # coloring, use that same mapped index for the ellipse color so a
             # component's ellipse always matches the color of the points
             # matched to it, not just its raw (arbitrary) component index.
-            color_idx = component_label_map.get(i, i) if component_label_map else i
+            color_idx = _color_slot(i)
 
             # Calculate ellipse parameters
             vals, vecs = torch.linalg.eigh(cov_i)
@@ -521,7 +583,7 @@ def plot_gmm(
                 # legend text always matches the swatch color, and matches the
                 # "Cluster N" point labels (which are also indexed in that same
                 # display space) when both are shown together.
-                if j == 0 and legend:
+                if j == 0 and legend and components_distinguishable:
                     ellipse_label = (legend_labels[color_idx]
                                       if legend_labels and color_idx < len(legend_labels)
                                       else f'Component {color_idx + 1}')

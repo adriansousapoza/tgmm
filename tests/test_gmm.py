@@ -1096,3 +1096,28 @@ def test_save_state_dict_load_state_dict_round_trip_gibbs_mode():
     assert reloaded.n_components_ == model.n_components_
     assert torch.equal(reloaded.active_, model.active_)
     assert torch.equal(reloaded.predict(X), model.predict(X))
+
+
+def test_nan_input_is_rejected_by_fit_and_by_a_fitted_model():
+    """There is no missing-value mode: NaN raises everywhere, with a message that says what to do."""
+    X = X_2D.clone()
+    Xn = X.clone()
+    Xn[3, 1] = float('nan')
+    with pytest.raises(ValueError, match="NaN"):
+        GaussianMixture(n_components=3, random_state=0).fit(Xn)
+    fitted = GaussianMixture(n_components=3, random_state=0, max_iter=20).fit(X)
+    with pytest.raises(ValueError, match="NaN"):
+        fitted.predict(Xn)
+    with pytest.raises(TypeError):
+        GaussianMixture(n_components=3, missing='em')
+
+
+def test_old_state_dicts_that_mention_missing_still_load():
+    X = X_2D
+    fitted = GaussianMixture(n_components=3, random_state=0, max_iter=20).fit(X)
+    state = fitted.save_state_dict()
+    state['missing'] = 'error'      # written by a version that still had the argument
+    clone = GaussianMixture(n_components=3)
+    clone.load_state_dict(state)
+    assert torch.allclose(clone.means_, fitted.means_)
+    assert not hasattr(clone, 'missing')

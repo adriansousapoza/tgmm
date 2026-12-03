@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-NOTEBOOKS = sorted((ROOT / "notebooks").glob("[0-9][0-9]_*.py"))
+NOTEBOOKS = sorted([*(ROOT / "notebooks").glob("[0-9][0-9]_*.py"), *(ROOT / "notebooks").glob("a[0-9]_*.py")])  # tutorials and appendices
 SCRIPTS = sorted((ROOT / "scripts" / "make_assets").glob("*.py"))
 README = (ROOT / "notebooks" / "README.md").read_text()
 MAX_WIDTH = 11.0  # inches

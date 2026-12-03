@@ -15,7 +15,7 @@ from tgmm import GaussianMixture, PositiveUnlabeledMixture
 DT = torch.float64
 CLASSIC = ['full', 'diag', 'spherical', 'tied_full', 'tied_diag', 'tied_spherical']
 ALGORITHMS = ['em', 'cem', 'sem', 'saem']
-PARAMS = ('weights_', 'means_', 'covariances_', 'noise_weight_')
+PARAMS = ('weights_', 'means_', 'covariances_')
 
 
 # ---------------------------------------------------------------------------
@@ -135,33 +135,6 @@ def test_weights_with_map_priors_equal_duplication():
     )
     a = fit_quiet(make(X, **prior), X, sample_weight=w)
     b = fit_quiet(make(X, **prior), X_dup)
-    assert_same_params(a, b)
-
-
-def test_weights_with_noise_equal_duplication():
-    X, _ = blobs()
-    noise = (torch.rand(15, 2, generator=torch.Generator().manual_seed(9), dtype=DT) - 0.5) * 24
-    X = torch.cat([X, noise])
-    w = int_weights(X.shape[0])
-    X_dup = X.repeat_interleave(w.long(), dim=0)
-    kw = dict(noise=True, noise_volume=24.0 * 24.0)
-    a = fit_quiet(make(X, **kw), X, sample_weight=w)
-    b = fit_quiet(make(X, **kw), X_dup)
-    assert_same_params(a, b)
-    assert abs(a.weights_.sum().item() + a.noise_weight_.item() - 1.0) < 1e-6
-
-
-def test_weights_with_missing_values_equal_duplication():
-    X, _ = blobs()
-    g = torch.Generator().manual_seed(2)
-    mask = torch.rand(X.shape, generator=g) < 0.15
-    mask[mask.all(dim=1)] = False
-    Xn = X.clone()
-    Xn[mask] = float('nan')
-    w = int_weights(X.shape[0])
-    Xn_dup = Xn.repeat_interleave(w.long(), dim=0)
-    a = fit_quiet(make(X, missing='em'), Xn, sample_weight=w)
-    b = fit_quiet(make(X, missing='em'), Xn_dup)
     assert_same_params(a, b)
 
 
@@ -296,20 +269,6 @@ def test_per_feature_weights_all_algorithms(algorithm):
     assert all(torch.isfinite(v).all() for v in params(m).values())
 
 
-def test_zero_feature_weight_equals_a_missing_entry_for_diag_gaussians():
-    """With independent features, weight 0 on an entry is exactly marginalisation: the same as missing='em'."""
-    X, _ = blobs(d=3)
-    g = torch.Generator().manual_seed(8)
-    hole = torch.rand(X.shape, generator=g) < 0.2
-    hole[hole.all(dim=1)] = False
-    W = (~hole).to(DT)
-    Xn = X.clone()
-    Xn[hole] = float('nan')
-    a = fit_quiet(make(X, cov='diag'), X, sample_weight=W)
-    b = fit_quiet(make(X, cov='diag', missing='em'), Xn)
-    assert_same_params(a, b, atol=1e-6)
-
-
 def test_per_feature_weights_validation():
     X, _ = blobs(d=3)
     W = torch.ones(X.shape, dtype=DT)
@@ -324,10 +283,6 @@ def test_per_feature_weights_unsupported_combinations():
     prior = dict(mean_prior=torch.zeros(3, 3, dtype=DT), mean_precision_prior=0.5)
     with pytest.raises(NotImplementedError):
         GaussianMixture(n_components=3, n_features=3, covariance_type='diag', **prior).fit(X, sample_weight=W)
-    with pytest.raises(NotImplementedError):
-        GaussianMixture(n_components=3, covariance_type='diag', noise=True).fit(X, sample_weight=W)
-    with pytest.raises(NotImplementedError):
-        GaussianMixture(n_components=3, covariance_type='diag', missing='em').fit(X, sample_weight=W)
     with pytest.raises(NotImplementedError):
         GaussianMixture(n_components=3, covariance_type='diag', step_size='auto', batch_size=32).fit(X, sample_weight=W)
 
@@ -407,17 +362,6 @@ def test_frozen_components_are_not_shrunk_by_priors():
     fit_quiet(m, X)
     assert torch.equal(m.means_[1], mu0[1])
     assert not torch.allclose(m.means_[0], mu0[0], atol=1e-3)
-
-
-def test_frozen_with_noise_noise_weight_updates():
-    X, _ = blobs()
-    noise = (torch.rand(15, 2, generator=torch.Generator().manual_seed(9), dtype=DT) - 0.5) * 24
-    X = torch.cat([X, noise])
-    m = frozen_model(X, frozen=(0,), noise=True)
-    mu0 = m.init_means.clone()
-    fit_quiet(m, X)
-    assert torch.equal(m.means_[0], mu0[0])
-    assert abs(m.weights_.sum().item() + m.noise_weight_.item() - 1.0) < 1e-6
 
 
 def test_frozen_components_use_previous_fit_under_warm_start():

@@ -12,7 +12,7 @@ CALLS = re.compile(r"""show_video\(\s*['"]([A-Za-z0-9_]+)['"]""")
 
 def _videos():
     found = {}
-    for nb in sorted(NOTEBOOKS.glob("[0-9][0-9]_*.py")):
+    for nb in sorted([*NOTEBOOKS.glob("[0-9][0-9]_*.py"), *NOTEBOOKS.glob("a[0-9]_*.py")]):
         for name in CALLS.findall(nb.read_text()):
             found.setdefault(name, []).append(nb.name)
     return found

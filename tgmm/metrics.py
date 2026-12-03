@@ -1,6 +1,7 @@
+import numpy as np
 import torch
 import torch.nn.functional as F
-from typing import Optional, List, Dict, Sequence, Tuple, Union
+from typing import Optional, Sequence, Tuple
 
 from .hdbscan import prim_mst
 
@@ -10,14 +11,18 @@ class ClusteringMetrics:
     A collection of clustering and classification metrics, both unsupervised and supervised.
 
     This class provides methods such as:
-    
+
     - **KL divergence** for comparing two GMMs (via Monte Carlo).
-    - **Unsupervised metrics** (silhouette, Davies-Bouldin, Calinski-Harabasz, Dunn index).
-    - **Supervised metrics** (Rand index, ARI, mutual info variants, purity, classification report).
+    - **Unsupervised indices** (silhouette, Davies-Bouldin, Calinski-Harabasz, WB-index,
+      Wemmert-Gancarski, DBCV, Dunn index).
+    - **Supervised scores** (Rand index, ARI, MI/NMI/AMI, Fowlkes-Mallows, homogeneity, completeness,
+      V-measure, normalized information distance, purity), the **confusion matrix** and a
+      **classification report**.
 
     All methods are static for convenience, and most accept data in PyTorch Tensors
     (potentially on GPU). For supervised metrics, the user must provide `labels_true`
-    and `labels_pred` as integer-encoded 1D tensors of the same shape.
+    and `labels_pred` as integer-encoded 1D tensors of the same shape; the label ids need not be
+    contiguous or start at 0.
 
     BIC/AIC are not here: they only need a model's own log-likelihood and
     parameter count, so they live as `bic`/`aic` methods on `GaussianMixture`
@@ -29,7 +34,7 @@ class ClusteringMetrics:
     -------
     .. code-block:: python
 
-        from myproject.clustering_metrics import ClusteringMetrics
+        from tgmm import ClusteringMetrics
 
         # Suppose gmm is a fitted GaussianMixture, gmm2 is another GMM
         # Compare them via KL divergence:
@@ -55,7 +60,7 @@ class ClusteringMetrics:
     @staticmethod
     def _pairwise_distances(
         X: torch.Tensor, Y: torch.Tensor, metric: str = 'euclidean',
-        VI: Optional[torch.Tensor] = None,
+        VI: Optional[torch.Tensor] = None, exact: bool = False,
     ) -> torch.Tensor:
         r"""
         `(n_x, n_y)` distances between rows of `X` and rows of `Y`.
@@ -72,25 +77,33 @@ class ClusteringMetrics:
         `(x-y)^T VI (x-y) = ||L^T(x-y)||^2 = ||x@L - y@L||^2`, so this is
         exact, not an approximation.
 
+        `exact=True` computes the Euclidean (and whitened) distances directly instead of
+        through `torch.cdist`'s default matrix-product formula, which loses the small
+        distances to rounding (relative error ~1e-4 in float32): the Dunn index, a
+        minimum over pairs, needs it.
+
         `'cosine'` is computed directly as `1 - cosine_similarity`, *not*
         via the same whitening trick -- Euclidean distance between
         L2-normalised vectors is `sqrt(2 * cosine_distance)`, a monotonic
         but non-linear rescaling that would corrupt any index taking a
         *ratio* of distances (e.g. Davies-Bouldin, WB).
         """
+        mode = 'donot_use_mm_for_euclid_dist' if exact else 'use_mm_for_euclid_dist_if_necessary'
         if metric == 'euclidean':
-            return torch.cdist(X, Y, p=2)
+            return torch.cdist(X, Y, p=2, compute_mode=mode)
         elif metric == 'manhattan':
             return torch.cdist(X, Y, p=1)
         elif metric == 'mahalanobis':
             if VI is None:
                 raise ValueError("metric='mahalanobis' requires VI (a (d, d) precision matrix).")
             L = torch.linalg.cholesky(VI.to(dtype=X.dtype, device=X.device))
-            return torch.cdist(X @ L, Y @ L, p=2)
+            return torch.cdist(X @ L, Y @ L, p=2, compute_mode=mode)
         elif metric == 'cosine':
-            Xn = X / X.norm(dim=1, keepdim=True).clamp_min(1e-12)
-            Yn = Y / Y.norm(dim=1, keepdim=True).clamp_min(1e-12)
-            return 1.0 - Xn @ Yn.t()
+            # float64 and clamped at 0: 1 - cos is rounding noise for near-parallel points in float32 (it can even go negative)
+            X64, Y64 = X.to(torch.float64), Y.to(torch.float64)
+            Xn = X64 / X64.norm(dim=1, keepdim=True).clamp_min(1e-12)
+            Yn = Y64 / Y64.norm(dim=1, keepdim=True).clamp_min(1e-12)
+            return (1.0 - Xn @ Yn.t()).clamp_min_(0.0).to(X.dtype)
         else:
             raise ValueError(
                 f"Unsupported metric: {metric!r}. Expected one of 'euclidean', "
@@ -117,7 +130,7 @@ class ClusteringMetrics:
     @staticmethod
     def _pairwise_chunked(
         X: torch.Tensor, metric: str = 'euclidean', chunk_size: int = 4096,
-        VI: Optional[torch.Tensor] = None,
+        VI: Optional[torch.Tensor] = None, exact: bool = False,
     ):
         r"""
         Yield `(chunk, n)` distance blocks, row-chunked over `X`.
@@ -136,59 +149,33 @@ class ClusteringMetrics:
             return
 
         for start in range(0, n, chunk_size):
-            yield ClusteringMetrics._pairwise_distances(X[start:start + chunk_size], X, metric, VI)
+            yield ClusteringMetrics._pairwise_distances(X[start:start + chunk_size], X, metric, VI, exact=exact)
 
     @staticmethod
     def _resolve_labels(
         labels: torch.Tensor, n_components: Optional[int] = None,
-        noise_label: Optional[int] = None,
-    ) -> Tuple[torch.Tensor, int, torch.Tensor]:
+    ) -> Tuple[torch.Tensor, int]:
         r"""
-        Resolve `labels` into `(dense_labels, n_clusters, keep_mask)`.
+        Resolve `labels` into `(dense_labels, n_clusters)`.
 
-        `noise_label`, if given, marks rows to exclude (`keep_mask =
-        labels != noise_label`); `dense_labels`/`n_clusters` only describe
-        the kept rows.
-
-        `n_components`, if given, is trusted as-is for full backward
-        compatibility: every pre-Phase-1 call site already passes
-        contiguous `0..n_components-1` labels, so no remapping happens in
-        that case. `n_components=None` (new) infers the cluster count from
-        `torch.unique` and dense-remaps via `torch.searchsorted`, so labels
-        need not be contiguous or start at 0.
+        The clusters are the distinct values in `labels`, as in scikit-learn, so labels need not be
+        contiguous or start at 0 (they are remapped to `0..K-1` with `torch.searchsorted`). `n_components`
+        is kept for backward compatibility and only validated: an id in `0..n_components-1` that no sample
+        carries (for example a mixture component that is never the arg-max) is an empty cluster and is
+        ignored, instead of turning every centroid-based index into NaN, and fewer `n_components` than
+        distinct labels is an error instead of an obscure index error further down.
         """
         labels = labels.to(torch.long)
-        if noise_label is not None:
-            keep_mask = labels != noise_label
-        else:
-            keep_mask = torch.ones_like(labels, dtype=torch.bool)
-
-        kept = labels[keep_mask]
-        if n_components is not None:
-            return kept, int(n_components), keep_mask
-
-        uniq = torch.unique(kept, sorted=True)
-        dense = torch.searchsorted(uniq, kept)
-        return dense, int(uniq.numel()), keep_mask
-
-    @staticmethod
-    def _apply_noise_scaling(
-        value: float, original_labels: torch.Tensor, noise_label: Optional[int],
-        maximize: bool,
-    ) -> float:
-        r"""
-        Scale `value` by `f = (n - n_noise) / n` when `noise_label` is set
-        -- multiply for maximise-is-better indexes, divide for
-        minimise-is-better ones. A no-op when `noise_label` is `None`.
-        """
-        if noise_label is None:
-            return value
-        n = original_labels.shape[0]
-        n_noise = int((original_labels == noise_label).sum().item())
-        if n_noise == 0:
-            return value
-        f = (n - n_noise) / n
-        return value * f if maximize else value / f
+        uniq = torch.unique(labels, sorted=True)
+        n_clusters = int(uniq.numel())
+        if n_components is not None and int(n_components) < n_clusters:
+            raise ValueError(
+                f"n_components={int(n_components)} but `labels` has {n_clusters} distinct values; pass "
+                "n_components=None (or at least the number of distinct labels)."
+            )
+        if n_clusters > 0 and int(uniq[0]) == 0 and int(uniq[-1]) == n_clusters - 1:
+            return labels, n_clusters  # already dense 0..K-1
+        return torch.searchsorted(uniq, labels), n_clusters
 
     @staticmethod
     def _cluster_centroids(
@@ -237,12 +224,11 @@ class ClusteringMetrics:
         labels: torch.Tensor,
         n_components: Optional[int] = None,
         metric: str = 'euclidean',
-        noise_label: Optional[int] = None,
         chunk_size: int = 4096,
         VI: Optional[torch.Tensor] = None,
     ) -> float:
         r"""
-        Compute the silhouette score for a partition of the data.
+        Compute the silhouette score (Rousseeuw, 1987) for a partition of the data.
 
         $$ \mathrm{silhouette}(i) = \frac{b_i - a_i}{\max(a_i, b_i)} $$
 
@@ -264,14 +250,11 @@ class ClusteringMetrics:
             0-indexed when `n_components` is left `None`.
         n_components : int, optional
             Number of clusters. If `None` (default), inferred from the
-            distinct values in `labels`.
+            distinct values in `labels`; an id in `0..n_components-1` that
+            no sample carries is ignored (an empty cluster).
         metric : str, optional
             One of 'euclidean', 'manhattan', 'cosine', 'mahalanobis'
             (requires `VI`), or 'precomputed'. (default: 'euclidean')
-        noise_label : int, optional
-            Label value marking noise points (e.g. -1 for HDBSCAN output).
-            Noise rows are dropped before computing the index, and the
-            result is scaled by `(n - n_noise) / n`. (default: None)
         chunk_size : int, optional
             Row-chunk size for the pairwise-distance computation, bounding
             peak memory to `O(chunk_size * n_samples)` regardless of
@@ -288,13 +271,10 @@ class ClusteringMetrics:
             The mean silhouette score over all samples (range is typically [-1, 1],
             though it’s seldom negative in practice if distances are Euclidean).
         """
-        original_labels = labels
-        dense_labels, n_clusters, keep_mask = ClusteringMetrics._resolve_labels(
-            labels, n_components, noise_label
-        )
+        dense_labels, n_clusters = ClusteringMetrics._resolve_labels(labels, n_components)
         assert n_clusters > 1, "Silhouette score is only defined when there are at least 2 clusters."
 
-        X_eff = X[keep_mask][:, keep_mask] if metric == 'precomputed' else X[keep_mask]
+        X_eff = X
         dense_labels = dense_labels.to(X_eff.device)
         n = X_eff.shape[0]
 
@@ -317,20 +297,21 @@ class ClusteringMetrics:
         mean_dists[idx, dense_labels] = float('inf')
         b = mean_dists.min(dim=1).values
 
-        silhouette = (b - a) / torch.max(a, b)
-        silhouette = torch.where(own_count <= 1, torch.zeros_like(silhouette), silhouette)
+        denom = torch.max(a, b)
+        # s(i) = 0 for a singleton cluster and where a(i) = b(i) = 0 (coincident points), as in scikit-learn
+        silhouette = torch.where((own_count <= 1) | (denom <= 0), torch.zeros_like(denom), (b - a) / denom.clamp_min(torch.finfo(denom.dtype).tiny))
 
         value = silhouette.mean().item()
-        return ClusteringMetrics._apply_noise_scaling(value, original_labels, noise_label, maximize=True)
+        return value
 
     @staticmethod
     def davies_bouldin_index(
         X: torch.Tensor, labels: torch.Tensor, n_components: Optional[int] = None,
-        metric: str = 'euclidean', noise_label: Optional[int] = None,
+        metric: str = 'euclidean',
         VI: Optional[torch.Tensor] = None,
     ) -> float:
         r"""
-        Compute the Davies-Bouldin index (lower is better).
+        Compute the Davies-Bouldin index (Davies & Bouldin, 1979; lower is better).
 
         $$ \text{DB} = \frac{1}{k} \sum_i \max_{j \neq i} \frac{S_i + S_j}{M_{ij}} $$
 
@@ -352,9 +333,6 @@ class ClusteringMetrics:
         metric : str, optional
             One of 'euclidean', 'manhattan', 'cosine', 'mahalanobis'
             (requires `VI`). (default: 'euclidean')
-        noise_label : int, optional
-            Label value marking noise points; dropped before computing the
-            index, result scaled by `(n - n_noise) / n`. (default: None)
         VI : torch.Tensor, optional
             `(d, d)` precision matrix for `metric='mahalanobis'`.
 
@@ -364,13 +342,10 @@ class ClusteringMetrics:
             Davies-Bouldin index.
         """
         ClusteringMetrics._require_coordinate_metric(metric, 'davies_bouldin_index')
-        original_labels = labels
-        dense_labels, n_clusters, keep_mask = ClusteringMetrics._resolve_labels(
-            labels, n_components, noise_label
-        )
+        dense_labels, n_clusters = ClusteringMetrics._resolve_labels(labels, n_components)
         assert n_clusters > 1, "Davies-Bouldin index is only defined when >= 2 clusters."
 
-        X_eff = X[keep_mask]
+        X_eff = X
         dense_labels = dense_labels.to(X_eff.device)
         counts = torch.bincount(dense_labels, minlength=n_clusters)
 
@@ -384,21 +359,24 @@ class ClusteringMetrics:
         S = S / counts.clamp_min(1).to(S.dtype)
 
         M = ClusteringMetrics._pairwise_distances(centroids, centroids, metric, VI)  # (K, K)
+        if bool((S == 0).all()) or bool((M == 0).all()):
+            return 0.0  # every point on its centroid, or every centroid coincident (scikit-learn's convention)
+        M = torch.where(M == 0, torch.full_like(M, float('inf')), M)  # two coincident centroids give ratio 0, not inf
         ratio = (S.unsqueeze(1) + S.unsqueeze(0)) / M
         ratio.fill_diagonal_(float('-inf'))
 
         value = ratio.max(dim=1).values.mean().item()
-        return ClusteringMetrics._apply_noise_scaling(value, original_labels, noise_label, maximize=False)
+        return value
 
     @staticmethod
     def calinski_harabasz_score(
         X: torch.Tensor, labels: torch.Tensor, n_components: Optional[int] = None,
-        metric: str = 'euclidean', noise_label: Optional[int] = None,
+        metric: str = 'euclidean',
         VI: Optional[torch.Tensor] = None,
     ) -> float:
         r"""
-        Compute the Calinski-Harabasz index (a ratio of between-cluster dispersion
-        to within-cluster dispersion).
+        Compute the Calinski-Harabasz index (Calinski & Harabasz, 1974; the variance ratio
+        criterion, a ratio of between-cluster dispersion to within-cluster dispersion).
 
         Parameters
         ----------
@@ -410,13 +388,11 @@ class ClusteringMetrics:
             `n_components` is left `None`.
         n_components : int, optional
             Number of clusters. If `None` (default), inferred from the
-            distinct values in `labels`.
+            distinct values in `labels`; an id in `0..n_components-1` that
+            no sample carries is ignored (an empty cluster).
         metric : str, optional
             One of 'euclidean', 'manhattan', 'cosine', 'mahalanobis'
             (requires `VI`). (default: 'euclidean')
-        noise_label : int, optional
-            Label value marking noise points; dropped before computing the
-            index, result scaled by `(n - n_noise) / n`. (default: None)
         VI : torch.Tensor, optional
             `(d, d)` precision matrix for `metric='mahalanobis'`.
 
@@ -426,37 +402,36 @@ class ClusteringMetrics:
             Calinski-Harabasz index (higher is better).
         """
         ClusteringMetrics._require_coordinate_metric(metric, 'calinski_harabasz_score')
-        original_labels = labels
-        dense_labels, n_clusters, keep_mask = ClusteringMetrics._resolve_labels(
-            labels, n_components, noise_label
-        )
+        dense_labels, n_clusters = ClusteringMetrics._resolve_labels(labels, n_components)
         # float64 internally: in float32 the sums of squares lose ~1e-8 relative accuracy against
         # scikit-learn (which promotes to float64); the result is a Python float either way.
-        X_eff = X[keep_mask].to(torch.float64)
+        X_eff = X.to(torch.float64)
         VI = None if VI is None else VI.to(torch.float64)
         dense_labels = dense_labels.to(X_eff.device)
         n_samples = X_eff.shape[0]
 
         ssw, ssb, _, _ = ClusteringMetrics._ssw_ssb(X_eff, dense_labels, n_clusters, metric, VI)
+        if ssw == 0:
+            return 1.0  # every point on its centroid: scikit-learn's convention
         CH = (ssb / (n_clusters - 1)) / (ssw / (n_samples - n_clusters))
 
         value = CH.item()
-        return ClusteringMetrics._apply_noise_scaling(value, original_labels, noise_label, maximize=True)
+        return value
 
     @staticmethod
     def wb_index(
         X: torch.Tensor, labels: torch.Tensor, n_components: Optional[int] = None,
-        metric: str = 'euclidean', noise_label: Optional[int] = None,
+        metric: str = 'euclidean',
         VI: Optional[torch.Tensor] = None,
     ) -> float:
         r"""
-        WB-index (Zhao & Fr\"anti, 2014): lower is better.
+        WB-index (Zhao, Xu & Fr\"anti, 2009; journal version Zhao & Fr\"anti, 2014): lower is better.
 
         $$ \text{WB} = K \cdot \frac{\text{SSW}}{\text{SSB}} $$
 
         with SSW/SSB defined exactly as in `calinski_harabasz_score` (same
-        shared helper -- ranked among the best-performing internal indexes
-        in the Simpson, Campello & Stojanovski (2025) benchmark).
+        shared helper). One of the indexes that performed best overall in the
+        Simpson, Campello & Stojanovski (2026) benchmark.
 
         Parameters
         ----------
@@ -468,13 +443,11 @@ class ClusteringMetrics:
             `n_components` is left `None`.
         n_components : int, optional
             Number of clusters. If `None` (default), inferred from the
-            distinct values in `labels`.
+            distinct values in `labels`; an id in `0..n_components-1` that
+            no sample carries is ignored (an empty cluster).
         metric : str, optional
             One of 'euclidean', 'manhattan', 'cosine', 'mahalanobis'
             (requires `VI`). (default: 'euclidean')
-        noise_label : int, optional
-            Label value marking noise points; dropped before computing the
-            index, result scaled by `(n - n_noise) / n`. (default: None)
         VI : torch.Tensor, optional
             `(d, d)` precision matrix for `metric='mahalanobis'`.
 
@@ -484,32 +457,30 @@ class ClusteringMetrics:
             WB-index (lower is better).
         """
         ClusteringMetrics._require_coordinate_metric(metric, 'wb_index')
-        original_labels = labels
-        dense_labels, n_clusters, keep_mask = ClusteringMetrics._resolve_labels(
-            labels, n_components, noise_label
-        )
-        X_eff = X[keep_mask]
+        dense_labels, n_clusters = ClusteringMetrics._resolve_labels(labels, n_components)
+        X_eff = X
         dense_labels = dense_labels.to(X_eff.device)
 
         ssw, ssb, _, _ = ClusteringMetrics._ssw_ssb(X_eff, dense_labels, n_clusters, metric, VI)
         value = (n_clusters * ssw / ssb).item()
-        return ClusteringMetrics._apply_noise_scaling(value, original_labels, noise_label, maximize=False)
+        return value
 
     @staticmethod
     def wemmert_gancarski_index(
         X: torch.Tensor, labels: torch.Tensor, n_components: Optional[int] = None,
-        metric: str = 'euclidean', noise_label: Optional[int] = None,
+        metric: str = 'euclidean',
         VI: Optional[torch.Tensor] = None,
     ) -> float:
         r"""
-        Wemmert-Gancarski index: higher is better.
+        Wemmert-Gancarski index (Wemmert, Gancarski & Korczak, 2000): higher is better, in `[0, 1]`.
 
         $$ R(x) = \frac{d(x, c_{\text{own}})}{\min_{j \neq \text{own}} d(x, c_j)},
            \qquad J_k = \max\left(0, 1 - \overline{R(x)}_{x \in C_k}\right),
            \qquad \text{WG} = \frac{1}{n}\sum_k n_k J_k $$
 
-        Ranked among the best-performing internal indexes in the Simpson,
-        Campello & Stojanovski (2025) benchmark.
+        Since $R \ge 0$, each $J_k$ is in $[0, 1]$ and so is WG. One of the
+        indexes that performed best overall in the Simpson, Campello &
+        Stojanovski (2026) benchmark (but not for partitions of an EM-GMM there).
 
         Parameters
         ----------
@@ -521,13 +492,11 @@ class ClusteringMetrics:
             `n_components` is left `None`.
         n_components : int, optional
             Number of clusters. If `None` (default), inferred from the
-            distinct values in `labels`.
+            distinct values in `labels`; an id in `0..n_components-1` that
+            no sample carries is ignored (an empty cluster).
         metric : str, optional
             One of 'euclidean', 'manhattan', 'cosine', 'mahalanobis'
             (requires `VI`). (default: 'euclidean')
-        noise_label : int, optional
-            Label value marking noise points; dropped before computing the
-            index, result scaled by `(n - n_noise) / n`. (default: None)
         VI : torch.Tensor, optional
             `(d, d)` precision matrix for `metric='mahalanobis'`.
 
@@ -537,11 +506,8 @@ class ClusteringMetrics:
             Wemmert-Gancarski index (higher is better).
         """
         ClusteringMetrics._require_coordinate_metric(metric, 'wemmert_gancarski_index')
-        original_labels = labels
-        dense_labels, n_clusters, keep_mask = ClusteringMetrics._resolve_labels(
-            labels, n_components, noise_label
-        )
-        X_eff = X[keep_mask]
+        dense_labels, n_clusters = ClusteringMetrics._resolve_labels(labels, n_components)
+        X_eff = X
         dense_labels = dense_labels.to(X_eff.device)
         n = X_eff.shape[0]
 
@@ -553,7 +519,8 @@ class ClusteringMetrics:
         D_others[idx, dense_labels] = float('inf')
         min_other = D_others.min(dim=1).values
 
-        R = own_dist / min_other.clamp_min(1e-300)
+        # a point equally far from its own and another centroid (both 0 when the points coincide) has R = 1
+        R = torch.where((own_dist == 0) & (min_other == 0), torch.ones_like(own_dist), own_dist / min_other.clamp_min(1e-300))
         counts = torch.bincount(dense_labels, minlength=n_clusters).to(X_eff.dtype)
         sum_R = torch.zeros(n_clusters, dtype=X_eff.dtype, device=X_eff.device)
         sum_R.scatter_add_(0, dense_labels, R)
@@ -561,16 +528,16 @@ class ClusteringMetrics:
         J = torch.clamp(1.0 - mean_R, min=0.0)
 
         value = ((counts * J).sum() / n).item()
-        return ClusteringMetrics._apply_noise_scaling(value, original_labels, noise_label, maximize=True)
+        return value
 
     @staticmethod
     def dunn_index(
         X: torch.Tensor, labels: torch.Tensor, n_components: Optional[int] = None,
-        metric: str = 'euclidean', noise_label: Optional[int] = None,
+        metric: str = 'euclidean',
         chunk_size: int = 4096, VI: Optional[torch.Tensor] = None,
     ) -> float:
         r"""
-        Compute the Dunn index:
+        Compute the Dunn index (Dunn, 1974):
 
         $$ D = \frac{\min_{i \neq j} d(C_i, C_j)}{\max_k \mathrm{diam}(C_k)} $$
 
@@ -581,11 +548,13 @@ class ClusteringMetrics:
         Higher Dunn index indicates better cluster separation.
 
         .. note::
-           Ranked 25th of 26 indexes on partition ranking in the Simpson,
-           Campello & Stojanovski (2025) clustering-validity benchmark --
-           kept here for completeness/familiarity, not as a recommended
-           choice. Prefer `wb_index`, `wemmert_gancarski_index`, or `dbcv`,
-           which ranked at the top of that benchmark.
+           It rests on a single pair of points for the separation and another for the diameter, so it is very
+           sensitive to outliers. In the Simpson, Campello & Stojanovski (2026) benchmark its mean Spearman
+           correlation with the external-index ranking of partitions was 25th of 26 on their Type 1 datasets and
+           23rd of 26 on Type 2 (Table 3), whereas `silhouette_score`, `calinski_harabasz_score` (VRC),
+           `wb_index`, `wemmert_gancarski_index` and `dbcv` were among the indexes that performed best overall
+           (the paper lists them with no preferred order). It is kept here for completeness and familiarity,
+           not as a recommended choice.
 
         Parameters
         ----------
@@ -597,13 +566,11 @@ class ClusteringMetrics:
             `n_components` is left `None`.
         n_components : int, optional
             Number of clusters. If `None` (default), inferred from the
-            distinct values in `labels`.
+            distinct values in `labels`; an id in `0..n_components-1` that
+            no sample carries is ignored (an empty cluster).
         metric : str, optional
             One of 'euclidean', 'manhattan', 'cosine', 'mahalanobis'
             (requires `VI`), or 'precomputed'. (default: 'euclidean')
-        noise_label : int, optional
-            Label value marking noise points; dropped before computing the
-            index, result scaled by `(n - n_noise) / n`. (default: None)
         chunk_size : int, optional
             Row-chunk size for the pairwise-distance computation. (default: 4096)
         VI : torch.Tensor, optional
@@ -614,17 +581,14 @@ class ClusteringMetrics:
         float
             Dunn index (higher is better).
         """
-        original_labels = labels
-        dense_labels, n_clusters, keep_mask = ClusteringMetrics._resolve_labels(
-            labels, n_components, noise_label
-        )
-        X_eff = X[keep_mask][:, keep_mask] if metric == 'precomputed' else X[keep_mask]
+        dense_labels, n_clusters = ClusteringMetrics._resolve_labels(labels, n_components)
+        X_eff = X
         dense_labels = dense_labels.to(X_eff.device)
 
         max_intra = 0.0
         min_inter = float('inf')
         start = 0
-        for D_chunk in ClusteringMetrics._pairwise_chunked(X_eff, metric, chunk_size, VI):
+        for D_chunk in ClusteringMetrics._pairwise_chunked(X_eff, metric, chunk_size, VI, exact=True):  # a min over pairs: needs the small distances exactly
             end = start + D_chunk.shape[0]
             row_labels = dense_labels[start:end]
             same = row_labels.unsqueeze(1) == dense_labels.unsqueeze(0)
@@ -636,7 +600,28 @@ class ClusteringMetrics:
             start = end
 
         value = (min_inter / max_intra) if max_intra > 0 else 0.0
-        return ClusteringMetrics._apply_noise_scaling(value, original_labels, noise_label, maximize=True)
+        return value
+
+    @staticmethod
+    def _dbcv_spanning_tree(mreach: torch.Tensor) -> np.ndarray:
+        r"""
+        Minimum spanning tree of a cluster's mutual-reachability graph, `(n - 1, 3)` rows `[parent, child, weight]`.
+
+        The tree is not unique when weights tie, and DBCV depends on which tree is used (it drops the leaves). This
+        is Prim's tree with the tie convention of the reference implementation (`hdbscan.validity`): each point hangs
+        from the lowest-index point that is already in the tree at the same mutual-reachability distance (equal up
+        to `numpy.isclose`'s default tolerance), so `dbcv` reproduces that implementation's values.
+        """
+        edges = np.asarray(prim_mst(mreach)).copy()  # [predecessor, new node, weight], in the order Prim added the nodes
+        mr = mreach.cpu().numpy()
+        in_tree = np.zeros(mr.shape[0], dtype=bool)
+        in_tree[int(edges[0, 0])] = True
+        for i in range(edges.shape[0]):
+            child = int(edges[i, 1])
+            tied = np.flatnonzero(in_tree & np.isclose(mr[child], edges[i, 2]))  # always contains the predecessor
+            edges[i, 0] = tied[0]
+            in_tree[child] = True
+        return edges
 
     @staticmethod
     def dbcv(
@@ -666,17 +651,31 @@ class ClusteringMetrics:
         between a Pair of Clusters** (DSPC) is the minimum
         mutual-reachability distance between an *internal* node (MST
         degree >= 2 -- excludes boundary/leaf points) of one cluster's MST
-        and an internal node of the other's.
+        and an internal node of the other's. The leaves are dropped on
+        both sides: DSC is the largest weight among the **internal edges**
+        (the MST edges whose two endpoints are both internal nodes, i.e.
+        the subgraph induced by the nodes of degree >= 2), so a single
+        far-out leaf point cannot dominate a cluster's sparseness. When a
+        cluster has no internal edge (2 or 3 points) DSC falls back to the
+        largest MST edge weight, as in the reference implementation
+        (`hdbscan.validity.validity_index`, which follows the authors'
+        MATLAB code).
 
         .. note::
-           For a tree with >= 3 nodes, every edge has at least one
-           endpoint of degree >= 2 (an edge between two degree-1 nodes
-           would disconnect the rest of the tree) -- so restricting DSC to
-           "edges incident to an internal node" is equivalent to no
-           restriction at all for any cluster with >= 3 points, which is
-           why DSC below is simply the MST's maximum edge weight. The
-           `internal`/leaf distinction is only load-bearing for DSPC,
-           which compares nodes *across* two different clusters.
+           A mutual-reachability graph has many tied edge weights (every
+           edge of a point whose core distance is the largest of its two
+           endpoints), so its minimum spanning tree is not unique, and
+           different valid trees have different leaves. DBCV is therefore
+           only defined up to that choice (Beer et al., 2025,
+           arXiv:2503.00127), and the value can change by several tenths
+           between valid trees. `dbcv` uses Prim's tree (the same
+           `tgmm.hdbscan.prim_mst` that `HDBSCAN` uses) with the tie
+           convention of `hdbscan.validity.validity_index`, so it returns the
+           same value as that implementation (to float rounding), but it
+           depends on the order of the points when there are ties. Other
+           implementations can return a different value for the same
+           partition; compare partitions with one implementation and one row
+           order.
 
         .. math::
             V(C_i) = \frac{\min_j \text{DSPC}_{ij} - \text{DSC}_i}
@@ -685,7 +684,7 @@ class ClusteringMetrics:
 
         with `n` counting noise points in the denominator (not the
         numerator) -- this *is* `dbcv`'s noise handling, which is why it
-        does not go through `_apply_noise_scaling` the way the other
+        has its own noise handling, unlike the other
         internal indexes do.
 
         Clusters with fewer than 2 points contribute 0 (the all-points
@@ -719,6 +718,9 @@ class ClusteringMetrics:
         labels = labels.to(torch.long)
         n = labels.shape[0]
         d_features = X.shape[1]
+        # float64 throughout: the core distance sums d(x, y)^-d, which overflows float32 for a few tens of features
+        X = X.to(torch.float64)
+        VI = None if VI is None else VI.to(torch.float64)
 
         if noise_label is not None:
             keep_mask = labels != noise_label
@@ -747,16 +749,18 @@ class ClusteringMetrics:
             mreach = torch.maximum(torch.maximum(core_dist.unsqueeze(1), core_dist.unsqueeze(0)), D_full)
             mreach.fill_diagonal_(0.0)
 
-            mst_edges = prim_mst(mreach)  # (nc - 1, 3): [u, v, weight], unsorted
-            degree = torch.zeros(nc, dtype=torch.long)
-            for u, v, _w in mst_edges:
-                degree[int(u)] += 1
-                degree[int(v)] += 1
-            internal_mask = degree >= 2
-            if not bool(internal_mask.any()):
-                internal_mask = torch.ones(nc, dtype=torch.bool)
-
-            dsc = float(mst_edges[:, 2].max())
+            mst_edges = ClusteringMetrics._dbcv_spanning_tree(mreach)  # (nc - 1, 3): [parent, child, weight]
+            ends_u = mst_edges[:, 0].astype(np.int64)
+            ends_v = mst_edges[:, 1].astype(np.int64)
+            edge_w = mst_edges[:, 2]
+            degree = np.bincount(np.concatenate([ends_u, ends_v]), minlength=nc)
+            is_internal = degree >= 2
+            internal_edge = is_internal[ends_u] & is_internal[ends_v]
+            # DSC: the largest internal edge; with no internal edge (2 or 3 points) the largest MST edge
+            dsc = float(edge_w[internal_edge].max() if internal_edge.any() else edge_w.max())
+            internal_mask = torch.as_tensor(is_internal, device=Xc.device)
+            if not bool(internal_mask.any()):  # only a 2-point cluster: every node is a leaf, so keep them all for DSPC
+                internal_mask = torch.ones(nc, dtype=torch.bool, device=Xc.device)
 
             per_cluster[cid] = dict(Xc=Xc, nc=nc, core_dist=core_dist, internal_mask=internal_mask, dsc=dsc)
 
@@ -801,7 +805,7 @@ class ClusteringMetrics:
     @staticmethod
     def rand_score(labels_true: torch.Tensor, labels_pred: torch.Tensor) -> float:
         r"""
-        Rand Index (RI) measures the similarity between two clusterings.
+        Rand Index (RI; Rand, 1971) measures the similarity between two clusterings.
         It counts the agreement of pairwise assignments.
 
         $ \text{RI} = \frac{\text{TP} + \text{TN}}{\text{TP} + \text{TN} + \text{FP} + \text{FN}} $
@@ -840,7 +844,7 @@ class ClusteringMetrics:
     @staticmethod
     def adjusted_rand_score(labels_true: torch.Tensor, labels_pred: torch.Tensor) -> float:
         r"""
-        Adjusted Rand Index (ARI), which adjusts RI for chance.
+        Adjusted Rand Index (ARI; Hubert & Arabie, 1985), which adjusts RI for chance.
 
         $ \mathrm{ARI} = \frac{ \mathrm{RI} - \mathrm{E}[\mathrm{RI}] }{ \max(\mathrm{RI}) - \mathrm{E}[\mathrm{RI}] } $
 
@@ -1020,8 +1024,10 @@ class ClusteringMetrics:
         Normalized Mutual Information (NMI) in [0, 1].
 
         $ \text{NMI} = \frac{\mathrm{MI}}{\operatorname{avg}(H(U), H(V))} $, with the arithmetic mean
-        by default, i.e. $2\,\mathrm{MI}/(H(U)+H(V))$. Computed in float64 with exact entropies
-        (no epsilon smoothing); equals `sklearn.metrics.normalized_mutual_info_score`.
+        by default, i.e. $2\,\mathrm{MI}/(H(U)+H(V))$ (the normalization of Manning, Raghavan & Sch\"utze,
+        2008, and of scikit-learn; Strehl & Ghosh, 2002, divide by the geometric mean, which is
+        `average_method='geometric'`; see Vinh, Epps & Bailey, 2010, for all variants). Computed in float64
+        with exact entropies (no epsilon smoothing); equals `sklearn.metrics.normalized_mutual_info_score`.
 
         Parameters
         ----------
@@ -1054,7 +1060,8 @@ class ClusteringMetrics:
     @staticmethod
     def fowlkes_mallows_score(labels_true: torch.Tensor, labels_pred: torch.Tensor) -> float:
         r"""
-        Fowlkes-Mallows index (FM) = $ \sqrt{ \text{precision} \times \text{recall} } $.
+        Fowlkes-Mallows index (FM; Fowlkes & Mallows, 1983) = $ \sqrt{ \text{precision} \times \text{recall} } $
+        of the pairs of points that are together in both partitions.
 
         Computed in float64; 0.0 when no pair of samples is together in both labelings (as in
         scikit-learn) instead of `nan`.
@@ -1131,9 +1138,9 @@ class ClusteringMetrics:
         Parameters
         ----------
         labels_true : torch.Tensor
-            Ground-truth labels, contiguous 0-indexed integers.
+            Ground-truth labels (integer ids; need not be contiguous or start at 0).
         labels_pred : torch.Tensor
-            Predicted labels, contiguous 0-indexed integers.
+            Predicted labels (integer ids; need not be contiguous or start at 0).
 
         Returns
         -------
@@ -1172,9 +1179,9 @@ class ClusteringMetrics:
         Parameters
         ----------
         labels_true : torch.Tensor
-            Ground-truth labels, contiguous 0-indexed integers.
+            Ground-truth labels (integer ids; need not be contiguous or start at 0).
         labels_pred : torch.Tensor
-            Predicted labels, contiguous 0-indexed integers.
+            Predicted labels (integer ids; need not be contiguous or start at 0).
 
         Returns
         -------
@@ -1240,9 +1247,9 @@ class ClusteringMetrics:
         Parameters
         ----------
         labels_true : torch.Tensor
-            Contiguous 0-indexed integers.
+            Ground-truth labels (integer ids; need not be contiguous or start at 0).
         labels_pred : torch.Tensor
-            Contiguous 0-indexed integers.
+            Predicted labels (integer ids; need not be contiguous or start at 0).
 
         Returns
         -------
@@ -1264,7 +1271,9 @@ class ClusteringMetrics:
     @staticmethod
     def purity_score(labels_true: torch.Tensor, labels_pred: torch.Tensor) -> float:
         r"""
-        Purity score measures how many samples belong to the correct cluster.
+        Purity score (Manning, Raghavan & Sch\"utze, 2008, Sec. 16.3) measures how many samples belong to the
+        majority true class of their predicted cluster. A cluster per point has purity 1, so it does not
+        penalise extra clusters and is only comparable at the same number of clusters.
 
         $ \mathrm{purity} = \frac{1}{N} \sum_k \max_j \lvert C_k \cap U_j \rvert $
 
@@ -1461,6 +1470,18 @@ class ClusteringMetrics:
         kl_divergence = (log_p - log_q).mean().item()
         return kl_divergence
 
+    # Names accepted by `evaluate_clustering`.
+    _SUPERVISED_METRICS = (
+        "rand_score", "adjusted_rand_score", "mutual_info_score", "normalized_mutual_info_score",
+        "adjusted_mutual_info_score", "fowlkes_mallows_score", "homogeneity_score", "completeness_score",
+        "v_measure_score", "normalized_information_distance", "purity_score",
+        "classification_report", "confusion_matrix",
+    )
+    _UNSUPERVISED_METRICS = (
+        "silhouette_score", "davies_bouldin_index", "calinski_harabasz_score", "wb_index",
+        "wemmert_gancarski_index", "dbcv", "dunn_index",
+    )
+
     @staticmethod
     def evaluate_clustering(
         gmm_model,
@@ -1471,6 +1492,9 @@ class ClusteringMetrics:
         r"""
         Evaluate a fitted GMM using a set of requested metrics, possibly with ground-truth labels.
 
+        The hard assignments `gmm_model.predict(X)` are scored: the unsupervised indices against `X`, the
+        supervised scores against `true_labels` (and only when `true_labels` is given).
+
         Parameters
         ----------
         gmm_model : GaussianMixture
@@ -1480,86 +1504,57 @@ class ClusteringMetrics:
         true_labels : torch.Tensor or None
             Ground-truth labels for supervised metrics (optional).
         metrics : list of str or None
-            Which metrics to compute. If None, uses a default set.
+            Which metrics to compute, by method name. Supervised: ``rand_score``, ``adjusted_rand_score``,
+            ``mutual_info_score``, ``normalized_mutual_info_score``, ``adjusted_mutual_info_score``,
+            ``fowlkes_mallows_score``, ``homogeneity_score``, ``completeness_score``, ``v_measure_score``,
+            ``normalized_information_distance``, ``purity_score``, ``classification_report``,
+            ``confusion_matrix``. Unsupervised: ``silhouette_score``, ``davies_bouldin_index``,
+            ``calinski_harabasz_score``, ``wb_index``, ``wemmert_gancarski_index``, ``dbcv``, ``dunn_index``.
+            If None, all of them except ``dbcv`` are computed (the supervised ones only with `true_labels`);
+            ``dbcv`` builds dense float64 distance matrices per cluster, so it is only computed when asked for by name.
 
         Returns
         -------
         results : dict
             A dictionary of metric_name -> metric_value pairs.
 
+        Raises
+        ------
+        ValueError
+            If the model is not fitted or `metrics` contains a name that is not listed above.
+
         Notes
         -----
-        BIC/AIC are not computed here -- call ``gmm_model.bic(X)`` /
-        ``gmm_model.aic(X)`` directly.
+        BIC/AIC/ICL are not computed here -- call ``gmm_model.bic(X)`` / ``gmm_model.aic(X)`` /
+        ``gmm_model.icl(X)`` directly. The unsupervised indices need at least two distinct predicted labels
+        and are left out of `results` otherwise.
         """
         if not gmm_model.fitted_:
             raise ValueError("The GMM model must be fitted before evaluation.")
 
+        supervised, unsupervised = ClusteringMetrics._SUPERVISED_METRICS, ClusteringMetrics._UNSUPERVISED_METRICS
         if metrics is None:
-            metrics = [
-                # Supervised
-                "rand_score", "adjusted_rand_score", "mutual_info_score",
-                "normalized_mutual_info_score", "adjusted_mutual_info_score",
-                "fowlkes_mallows_score", "homogeneity_score", "completeness_score",
-                "v_measure_score", "purity_score",
-                # Classification-based
-                "classification_report", "confusion_matrix",
-                # Unsupervised
-                "silhouette_score", "davies_bouldin_index", "calinski_harabasz_score",
-                "dunn_index",
-            ]
+            metrics = list(supervised) + [name for name in unsupervised if name != "dbcv"]
+        unknown = [m for m in metrics if m not in supervised and m not in unsupervised]
+        if unknown:
+            raise ValueError(
+                f"Unknown metric name(s) {unknown}. Valid names: {list(supervised) + list(unsupervised)}. "
+                "BIC/AIC/ICL are methods of the model (gmm.bic(X), gmm.aic(X), gmm.icl(X)), not metrics here."
+            )
 
-        # Predict cluster labels
         pred_labels = gmm_model.predict(X).cpu()
         results = {}
 
-        # If ground-truth labels provided, compute supervised metrics
         if true_labels is not None:
             true_labels = true_labels.cpu()
+            for name in supervised:
+                if name in metrics:
+                    results[name] = getattr(ClusteringMetrics, name)(true_labels, pred_labels)
 
-            if "rand_score" in metrics:
-                results["rand_score"] = ClusteringMetrics.rand_score(true_labels, pred_labels)
-            if "adjusted_rand_score" in metrics:
-                results["adjusted_rand_score"] = ClusteringMetrics.adjusted_rand_score(true_labels, pred_labels)
-            if "mutual_info_score" in metrics:
-                results["mutual_info_score"] = ClusteringMetrics.mutual_info_score(true_labels, pred_labels)
-            if "adjusted_mutual_info_score" in metrics:
-                results["adjusted_mutual_info_score"] = ClusteringMetrics.adjusted_mutual_info_score(true_labels, pred_labels)
-            if "normalized_mutual_info_score" in metrics:
-                results["normalized_mutual_info_score"] = ClusteringMetrics.normalized_mutual_info_score(true_labels, pred_labels)
-            if "fowlkes_mallows_score" in metrics:
-                results["fowlkes_mallows_score"] = ClusteringMetrics.fowlkes_mallows_score(true_labels, pred_labels)
-            if "homogeneity_score" in metrics:
-                results["homogeneity_score"] = ClusteringMetrics.homogeneity_score(true_labels, pred_labels)
-            if "completeness_score" in metrics:
-                results["completeness_score"] = ClusteringMetrics.completeness_score(true_labels, pred_labels)
-            if "v_measure_score" in metrics:
-                results["v_measure_score"] = ClusteringMetrics.v_measure_score(true_labels, pred_labels)
-            if "purity_score" in metrics:
-                results["purity_score"] = ClusteringMetrics.purity_score(true_labels, pred_labels)
-            if "classification_report" in metrics:
-                results["classification_report"] = ClusteringMetrics.classification_report(true_labels, pred_labels)
-            if "confusion_matrix" in metrics:
-                results["confusion_matrix"] = ClusteringMetrics.confusion_matrix(true_labels, pred_labels)
-
-        # Unsupervised metrics
-        unique_pred_labels = torch.unique(pred_labels)
-        if len(unique_pred_labels) > 1:
-            if "silhouette_score" in metrics:
-                results["silhouette_score"] = ClusteringMetrics.silhouette_score(
-                    X.cpu(), pred_labels, gmm_model.n_components
-                )
-            if "davies_bouldin_index" in metrics:
-                results["davies_bouldin_index"] = ClusteringMetrics.davies_bouldin_index(
-                    X.cpu(), pred_labels, gmm_model.n_components
-                )
-            if "calinski_harabasz_score" in metrics:
-                results["calinski_harabasz_score"] = ClusteringMetrics.calinski_harabasz_score(
-                    X.cpu(), pred_labels, gmm_model.n_components
-                )
-            if "dunn_index" in metrics:
-                results["dunn_index"] = ClusteringMetrics.dunn_index(
-                    X.cpu(), pred_labels, gmm_model.n_components
-                )
+        if len(torch.unique(pred_labels)) > 1:
+            X_cpu = X.cpu()
+            for name in unsupervised:
+                if name in metrics:
+                    results[name] = getattr(ClusteringMetrics, name)(X_cpu, pred_labels)
 
         return results

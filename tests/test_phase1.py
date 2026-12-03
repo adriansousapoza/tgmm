@@ -6,7 +6,6 @@ DBCV has its own file, tests/test_metrics_dbcv.py, per the plan.
 """
 import math
 import os
-import warnings
 
 import numpy as np
 import pytest
@@ -15,7 +14,7 @@ from sklearn import metrics as skm
 
 from tgmm import GaussianMixture, HDBSCAN
 from tgmm.metrics import ClusteringMetrics
-from tgmm.model_selection import ModelSelectionResult, select_model
+from tgmm.model_selection import select_model
 
 torch.manual_seed(0)
 
@@ -47,8 +46,8 @@ class TestICL:
         gmm.fit(X_BLOBS)
         # Force one-hot responsibilities by making components far apart
         # relative to their covariance, so tau is (numerically) one-hot.
-        gmm.means_ = torch.tensor([[0.0, 0.0], [1000.0, 0.0], [0.0, 1000.0]], dtype=torch.float64)
-        gmm.covariances_ = torch.stack([torch.eye(2, dtype=torch.float64) * 0.01 for _ in range(3)])
+        gmm.means_ = torch.tensor([[0.0, 0.0], [1000.0, 0.0], [0.0, 1000.0]], dtype=torch.float64, device=gmm.device)
+        gmm.covariances_ = torch.stack([torch.eye(2, dtype=torch.float64, device=gmm.device) * 0.01 for _ in range(3)])
         for mode in ('hard', 'soft'):
             assert abs(gmm.icl(X_BLOBS, mode=mode) - gmm.bic(X_BLOBS)) < 1e-6
 
@@ -174,7 +173,7 @@ def test_icl_matches_mclust_fixture():
 
 
 # ===========================================================================
-# Internal-index infrastructure: metric, noise_label, n_components-optional,
+# Internal-index infrastructure: metric, n_components-optional,
 # chunking, 'precomputed'
 # ===========================================================================
 
@@ -229,29 +228,6 @@ class TestInternalIndexInfra:
         fn = getattr(ClusteringMetrics, index_name)
         with pytest.raises(ValueError):
             fn(X4, LABELS4, n_components=None, metric='precomputed')
-
-    @pytest.mark.parametrize("index_name,maximize", [
-        ("silhouette_score", True), ("dunn_index", True),
-        ("davies_bouldin_index", False), ("calinski_harabasz_score", True),
-        ("wb_index", False), ("wemmert_gancarski_index", True),
-    ])
-    def test_noise_label_scaling_matches_manual_formula(self, index_name, maximize):
-        torch.manual_seed(0)
-        labels_with_noise = LABELS4.clone()
-        noise_mask = torch.rand(labels_with_noise.shape[0]) < 0.1
-        labels_with_noise[noise_mask] = -1
-
-        fn = getattr(ClusteringMetrics, index_name)
-        scaled = fn(X4, labels_with_noise, n_components=None, noise_label=-1)
-
-        keep = ~noise_mask
-        unscaled = fn(X4[keep], labels_with_noise[keep], n_components=None, noise_label=None)
-
-        n = labels_with_noise.shape[0]
-        n_noise = int(noise_mask.sum().item())
-        f = (n - n_noise) / n
-        expected = unscaled * f if maximize else unscaled / f
-        assert scaled == pytest.approx(expected, rel=1e-6)
 
     def test_mahalanobis_matches_whitened_euclidean(self):
         torch.manual_seed(0)
@@ -419,24 +395,25 @@ class TestExternalMetricsFixAndNID:
 
 
 # ===========================================================================
-# noise_label on real HDBSCAN output
+# noise handling: only DBCV has it (it is part of that index's definition); the other indices take no noise_label
 # ===========================================================================
 
-def test_internal_indexes_accept_real_hdbscan_noise_labels():
+SIX_INDEXES = ("silhouette_score", "dunn_index", "davies_bouldin_index", "calinski_harabasz_score", "wb_index", "wemmert_gancarski_index")
+
+
+@pytest.mark.parametrize("index_name", SIX_INDEXES)
+def test_the_internal_indexes_take_no_noise_label(index_name):
+    with pytest.raises(TypeError):
+        getattr(ClusteringMetrics, index_name)(X4, LABELS4, noise_label=-1)
+
+
+def test_dbcv_accepts_real_hdbscan_noise_labels():
     torch.manual_seed(0)
     X = torch.cat([
         torch.randn(80, 2, dtype=torch.float64) + torch.tensor([0.0, 0.0], dtype=torch.float64),
         torch.randn(80, 2, dtype=torch.float64) + torch.tensor([10.0, 0.0], dtype=torch.float64),
         torch.rand(15, 2, dtype=torch.float64) * 40 - 20,  # scattered noise
     ])
-    clusterer = HDBSCAN(min_cluster_size=10)
-    labels = clusterer.fit_predict(X)
+    labels = HDBSCAN(min_cluster_size=10).fit_predict(X)
     assert (labels == -1).any(), "expected at least some HDBSCAN noise points for this test to be meaningful"
-
-    for fn_name in ("silhouette_score", "dunn_index"):
-        fn = getattr(ClusteringMetrics, fn_name)
-        value = fn(X, labels, n_components=None, noise_label=-1)
-        assert math.isfinite(value)
-
-    dbcv_value = ClusteringMetrics.dbcv(X, labels, noise_label=-1)
-    assert math.isfinite(dbcv_value)
+    assert math.isfinite(ClusteringMetrics.dbcv(X, labels, noise_label=-1))

@@ -1,7 +1,6 @@
 """v0.5 Phase 1 acceptance: a compact cross-feature matrix over the five Phase 1 features.
 
-Each feature has its own detailed test file (``test_v05_noise.py``, ``test_v05_missing.py``,
-``test_v05_condition.py``, ``test_v05_frozen.py``, ``test_v05_generic.py``). This file only checks that
+Each feature has its own detailed test file (``test_v05_condition.py``, ``test_v05_frozen.py``, ``test_v05_generic.py``). This file only checks that
 
 * every feature finishes with finite parameters for each EM variant;
 * the features that are meant to combine do combine;
@@ -30,21 +29,11 @@ def X():
     return _blobs()
 
 
-@pytest.fixture(scope='module')
-def X_nan(X):
-    g = torch.Generator().manual_seed(1)
-    holes = torch.rand(X.shape, generator=g) < 0.15
-    holes[holes.all(1), 0] = False          # keep one observed entry in every row
-    out = X.clone()
-    out[holes] = float('nan')
-    return out
-
-
 def _finite(model):
     assert torch.isfinite(model.means_).all()
     assert torch.isfinite(model.covariances_).all()
     assert torch.isfinite(model.weights_).all()
-    total = float(model.weights_.sum()) + float(getattr(model, 'noise_weight_', 0.0) or 0.0)
+    total = float(model.weights_.sum())
     assert total == pytest.approx(1.0, abs=1e-4)
 
 
@@ -54,17 +43,6 @@ def _make(algorithm, **kwargs):
 
 @pytest.mark.parametrize('algorithm', ALGORITHMS)
 class TestEachFeatureAcrossAlgorithms:
-    def test_noise(self, X, algorithm):
-        gmm = _make(algorithm, noise=True).fit(X)
-        _finite(gmm)
-        assert gmm.predict_proba(X).shape == (len(X), 4)
-        assert set(gmm.predict(X).unique().tolist()) <= {-1, 0, 1, 2}
-
-    def test_missing(self, X_nan, algorithm):
-        gmm = _make(algorithm, missing='em').fit(X_nan)
-        _finite(gmm)
-        assert torch.isfinite(gmm.impute(X_nan)).all()
-
     def test_frozen_components(self, X, algorithm):
         init = torch.tensor([[0.0, 0.0], [6.0, 0.0], [3.0, 5.0]])
         gmm = _make(algorithm, init_means=init, frozen_components=[0]).fit(X)
@@ -84,21 +62,12 @@ class TestEachFeatureAcrossAlgorithms:
 
 
 class TestCombiningFeatures:
-    def test_noise_with_frozen_components_and_weights(self, X):
+    def test_frozen_components_and_weights(self, X):
         init = torch.tensor([[0.0, 0.0], [6.0, 0.0], [3.0, 5.0]])
-        gmm = GaussianMixture(n_components=3, noise=True, init_means=init, frozen_components=[2], max_iter=40, random_state=0)
+        gmm = GaussianMixture(n_components=3, init_means=init, frozen_components=[2], max_iter=40, random_state=0)
         gmm.fit(X, sample_weight=torch.ones(len(X)))
         _finite(gmm)
         assert torch.equal(gmm.means_[2], init[2])
-
-    def test_missing_with_sample_weight(self, X_nan):
-        gmm = GaussianMixture(n_components=3, missing='em', max_iter=40, random_state=0)
-        gmm.fit(X_nan, sample_weight=torch.ones(len(X_nan)))
-        _finite(gmm)
-
-    def test_noise_and_missing_do_not_combine(self):
-        with pytest.raises(NotImplementedError):
-            GaussianMixture(n_components=2, noise=True, missing='em')
 
 
 def _same_fit(a, b):
@@ -113,20 +82,15 @@ class TestDefaultsAreBitIdentical:
 
     def test_gaussian(self, X):
         base = GaussianMixture(n_components=3, max_iter=60, random_state=0).fit(X)
-        explicit = GaussianMixture(n_components=3, max_iter=60, random_state=0, noise=False, missing='error',
+        explicit = GaussianMixture(n_components=3, max_iter=60, random_state=0,
                                    frozen_components=()).fit(X, sample_weight=None)
         _same_fit(base, explicit)
 
     def test_gaussian_gpcm_code(self, X):
         base = GaussianMixture(n_components=3, covariance_type='EVE', max_iter=60, random_state=0).fit(X)
-        explicit = GaussianMixture(n_components=3, covariance_type='EVE', max_iter=60, random_state=0, noise=False,
-                                   missing='error', frozen_components=()).fit(X, sample_weight=None)
+        explicit = GaussianMixture(n_components=3, covariance_type='EVE', max_iter=60, random_state=0,
+                                   frozen_components=()).fit(X, sample_weight=None)
         _same_fit(base, explicit)
-
-    def test_missing_em_without_nans_equals_error(self, X):
-        base = GaussianMixture(n_components=3, max_iter=60, random_state=0, missing='error').fit(X)
-        em = GaussianMixture(n_components=3, max_iter=60, random_state=0, missing='em').fit(X)
-        _same_fit(base, em)
 
     def test_all_ones_weights_equal_no_weights(self, X):
         base = GaussianMixture(n_components=3, max_iter=60, random_state=0).fit(X)

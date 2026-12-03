@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-NOTEBOOKS = sorted((REPO / "notebooks").glob("[0-9][0-9]_*.py"))
+NOTEBOOKS = sorted([*(REPO / "notebooks").glob("[0-9][0-9]_*.py"), *(REPO / "notebooks").glob("a[0-9]_*.py")])  # tutorials and appendices
 TIMEOUT_SECONDS = 180
 
 pytestmark = pytest.mark.notebooks

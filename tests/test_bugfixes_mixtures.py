@@ -216,26 +216,29 @@ def test_allocate_parameters_finite_with_singleton_clusters(cov_type):
 COMMON_NON_DEFAULT = dict(
     max_iter=77, tol=3e-5, reg_covar=2e-6, n_init=2, init_weights='random', random_state=5, warm_start=True,
     batch_size=64, convergence='aitken', sem_burn_in=3, sem_estimate='mean', components_per_class={0: 1, 1: 2},
-    unlabeled_weight=0.4, label_confidence=0.8, noise_volume=12.5, noise_prior=0.1,
+    unlabeled_weight=0.4, label_confidence=0.8,
     verbose=True, verbose_interval=3, step_size=0.7,
+    optimizer='sgd', lr=0.3, optimizer_kwargs={'momentum': 0.5}, inner_steps=2,  # gradient EM (only used with algorithm='gradient')
 )
 # Several configurations so that every constructor argument takes a non-default value in at least one.
 FAMILIES = {
     'gaussian': (GaussianMixture, [
         dict(n_components=3, n_features=2, covariance_type='diag', gpcm_tol=1e-4, gpcm_max_iter=7, init_means='kpp',
-             init_covariances='global', algorithm='sem', cem=False, temperature=(0.5, 5), noise=True, missing='error',
+             init_covariances='global', algorithm='sem', cem=False, temperature=(0.5, 5),
              frozen_components=(1,)),
         dict(n_components=3, n_features=2, covariance_type='diag', weight_bounds=(0.1, 0.6),
              mean_bounds=(torch.tensor([0.0, -1.0]), torch.tensor([1.0, 2.0])), covariance_bounds=(0.01, 0.5),
              frozen_means=(0,), frozen_covariances=(2,),
              init_means=torch.tensor([[0.2, 0.2], [0.5, 0.5], [0.8, 0.8]]),
              init_covariances=torch.full((3, 2), 0.1)),
-        dict(n_components=3, n_features=2, fixed_weights=torch.tensor([0.5, 0.3, 0.2])),
+        dict(n_components=3, n_features=2, weight_bounds={'fixed': torch.tensor([0.5, 0.3, 0.2])}),
+        dict(n_components=3, n_features=2, weight_bounds=(0.1, None), mean_bounds={'upper': 5.0}, covariance_bounds={'lower': 0.01}),
     ]),
 }
-INIT_ONLY_EXEMPT = {'noise_init', 'weight_concentration_prior', 'mean_prior', 'mean_precision_prior',
+INIT_ONLY_EXEMPT = {'weight_concentration_prior', 'mean_prior', 'mean_precision_prior',
                     'covariance_prior', 'degrees_of_freedom_prior', 'max_components', 'alpha', 'burn_in',
-                    'weight_threshold', 'init_k'}  # Gibbs / prior options: covered by GaussianMixture's own tests
+                    'weight_threshold', 'init_k',
+                    'fixed_weights'}  # Gibbs / prior options: covered by GaussianMixture's own tests; fixed_weights is a deprecated alias (tests/test_constraints.py)
 
 
 def _norm(v):
@@ -268,7 +271,6 @@ def test_every_constructor_argument_is_covered_by_the_roundtrip_test(name):
 def _fitted_like(cls, kw):
     """A model with every constructor argument non-default and allocated (fitted-looking) state."""
     model = cls(**kw)
-    model.noise_init = torch.tensor([True, False, False, True])
     d = model.n_features
     X, _ = blobs(n_per=15, d=min(d, 3), seed=15)
     model._allocate_parameters(X.float())
@@ -327,3 +329,18 @@ def test_estep_weight_guard_is_a_tiny_perturbation():
     assert torch.allclose(torch.log(w + 1e-20), torch.log(w.clamp(min=1e-20)), rtol=1e-12)
     tiny = torch.tensor([1e-17], dtype=DT)
     assert not torch.equal(torch.log(tiny + 1e-20), torch.log(tiny))
+
+
+def test_loading_a_model_saved_with_a_noise_component_is_refused():
+    """tgmm no longer has the uniform noise component; loading such a file without it would silently change the predictions."""
+    X, _ = blobs(n_per=15, d=2, seed=3)
+    model = GaussianMixture(n_components=2, n_features=2, max_iter=5).fit(X.float())
+    state = model.save_state_dict()
+    state['noise'] = True
+    with pytest.raises(ValueError, match='noise'):
+        GaussianMixture(n_components=2, n_features=2).load_state_dict(state)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, 'm.pt')
+        torch.save(state, path)
+        with pytest.raises(ValueError, match='noise'):
+            GaussianMixture.load(path)

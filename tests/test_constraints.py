@@ -57,7 +57,7 @@ def test_defaults_are_bit_identical(cov_type):
     X = blobs()
     kw = dict(n_components=3, covariance_type=cov_type, random_state=0, max_iter=40)
     a = GaussianMixture(**kw).fit(X)
-    b = GaussianMixture(weight_bounds=None, fixed_weights=None, mean_bounds=None, covariance_bounds=None,
+    b = GaussianMixture(weight_bounds=None, mean_bounds=None, covariance_bounds=None,
                         frozen_means=(), frozen_covariances=(), **kw).fit(X)
     for name in ('weights_', 'means_', 'covariances_'):
         assert torch.equal(getattr(a, name), getattr(b, name)), name
@@ -245,15 +245,105 @@ def test_fixed_weights_stay_exactly_the_given_tensor():
     def check(m):
         assert torch.equal(m.weights_, w), 'weights moved'
 
-    m = stepper(fixed_weights=w, init_weights=w.clone())
+    m = stepper(weight_bounds={'fixed': w}, init_weights=w.clone())
     fit_steps(m, X, 6, check)
     assert torch.equal(m.weights_, w)
+
+
+def test_fixed_weights_is_a_deprecated_alias_of_weight_bounds_fixed():
+    X = blobs()
+    w = torch.tensor([0.5, 0.3, 0.2], dtype=DT)
+    with pytest.warns(DeprecationWarning, match="weight_bounds"):
+        old = GaussianMixture(n_components=3, covariance_type='diag', random_state=0, max_iter=5, fixed_weights=w).fit(X)
+    new = GaussianMixture(n_components=3, covariance_type='diag', random_state=0, max_iter=5, weight_bounds={'fixed': w}).fit(X)
+    assert torch.equal(old.weights_, w) and torch.equal(old.weights_, new.weights_) and torch.equal(old.means_, new.means_)
+    assert old.fixed_weights is None
+
+
+# ---------------------------------------------------------------------------
+# one specification for weights, means and covariances: lower, upper, both, or a fixed value
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('spec, expected', [
+    ((0.1, None), (0.1, 1.0)), ((None, 0.4), (0.0, 0.4)), ((0.1, 0.4), (0.1, 0.4)),
+    ({'lower': 0.1}, (0.1, 1.0)), ({'upper': 0.4}, (0.0, 0.4)), ({'lower': 0.1, 'upper': 0.4}, (0.1, 0.4)),
+])
+def test_weight_bounds_accept_one_sided_and_dict_forms(spec, expected):
+    gmm = GaussianMixture(n_components=3, weight_bounds=spec)
+    lo, hi = gmm._as_bound_pair(gmm.weight_bounds, 'weight_bounds')
+    assert (float(lo), float(hi)) == expected
+
+
+@pytest.mark.parametrize('spec', [{'fixed': 1.0, 'lower': 0.0}, {'lowest': 0.1}, {}, 0.5, (0.1, 0.2, 0.3)])
+def test_malformed_bound_specifications_raise(spec):
+    with pytest.raises(ValueError):
+        GaussianMixture(n_components=3, mean_bounds=spec)
+
+
+def test_one_sided_weight_bounds_hold_and_sum_to_one():
+    X = blobs()
+    free = GaussianMixture(n_components=3, covariance_type='diag', random_state=0, max_iter=60).fit(X)
+    smallest = int(free.weights_.argmin())
+    lower = torch.zeros(3, dtype=DT)
+    lower[smallest] = float(free.weights_[smallest]) + 0.15                      # lift the smallest component
+    lifted = GaussianMixture(n_components=3, covariance_type='diag', random_state=0, max_iter=60, weight_bounds={'lower': lower}).fit(X)
+    assert float(lifted.weights_[smallest]) >= float(lower[smallest]) - 1e-9
+    assert abs(float(lifted.weights_.sum()) - 1.0) < 1e-9
+    capped = GaussianMixture(n_components=3, covariance_type='diag', random_state=0, max_iter=60, weight_bounds={'upper': 0.4}).fit(X)
+    assert float(capped.weights_.max()) <= 0.4 + 1e-9
+
+
+@pytest.mark.parametrize('cov_type', ['full', 'diag', 'spherical'])
+def test_per_component_one_sided_mean_bounds(cov_type):
+    X = blobs()
+    free = GaussianMixture(n_components=3, covariance_type=cov_type, random_state=0, max_iter=60).fit(X)
+    lower = torch.full((3, 2), -float('inf'), dtype=DT)
+    upper = torch.full((3, 2), float('inf'), dtype=DT)
+    lower[0, 0] = float(free.means_[0, 0]) + 0.5            # component 0: at least this far right (lower bound only)
+    upper[1, 1] = float(free.means_[1, 1]) - 0.5            # component 1: at most this high (upper bound only)
+    m = GaussianMixture(n_components=3, covariance_type=cov_type, random_state=0, max_iter=60,
+                        init_means=free.means_.clone(), mean_bounds={'lower': lower, 'upper': upper}).fit(X)
+    assert float(m.means_[0, 0]) >= float(lower[0, 0]) - 1e-9 and float(m.means_[1, 1]) <= float(upper[1, 1]) + 1e-9
+
+
+def test_fixed_means_stay_at_the_given_values():
+    X = blobs()
+    start = GaussianMixture(n_components=3, covariance_type='full', random_state=0, max_iter=5).fit(X).means_.clone()
+    pinned = start.clone()
+    m = GaussianMixture(n_components=3, covariance_type='full', random_state=0, max_iter=30, mean_bounds={'fixed': pinned}).fit(X)
+    assert torch.allclose(m.means_, pinned.to(m.means_.dtype), atol=1e-12)
+
+
+@pytest.mark.parametrize('cov_type, expected_shape', [('full', (3, 2, 2)), ('diag', (3, 2)), ('spherical', (3,))])
+def test_fixed_covariance_bounds_pin_the_variances(cov_type, expected_shape):
+    X = blobs()
+    m = GaussianMixture(n_components=3, covariance_type=cov_type, random_state=0, max_iter=30, reg_covar=0.0,
+                        covariance_bounds={'fixed': 0.25}).fit(X)
+    assert tuple(m.covariances_.shape) == expected_shape
+    variances = torch.linalg.eigvalsh(m.covariances_) if cov_type == 'full' else m.covariances_
+    assert torch.allclose(variances, torch.full_like(variances, 0.25), atol=1e-9)
+
+
+@pytest.mark.parametrize('cov_type', ['full', 'diag', 'spherical', 'tied_full', 'tied_diag', 'tied_spherical'])
+def test_covariance_bounds_work_for_every_classic_covariance_type(cov_type):
+    X = blobs()
+    lo, hi = 0.05, 0.3
+    m = GaussianMixture(n_components=3, covariance_type=cov_type, random_state=0, max_iter=40, covariance_bounds=(lo, hi)).fit(X)
+    covs = m.covariances_
+    values = torch.linalg.eigvalsh(covs) if cov_type in ('full', 'tied_full') else covs
+    assert float(values.min()) >= lo - 1e-9 and float(values.max()) <= hi + 1e-9
+    one_sided = GaussianMixture(n_components=3, covariance_type=cov_type, random_state=0, max_iter=40, covariance_bounds={'upper': hi}).fit(X)
+    values = torch.linalg.eigvalsh(one_sided.covariances_) if cov_type in ('full', 'tied_full') else one_sided.covariances_
+    assert float(values.max()) <= hi + 1e-9
+
+
+def test_covariance_bounds_are_refused_for_the_gpcm_codes_with_shared_factors():
+    with pytest.raises(NotImplementedError, match='GPCM'):
+        GaussianMixture(n_components=3, covariance_type='VEI', covariance_bounds=(0.1, 1.0))
 
 
 @pytest.mark.parametrize('cov_type', ['full', 'diag', 'spherical'])
 def test_frozen_means_and_covariances_stay_bit_identical(cov_type):
     X = blobs()
-    g = torch.Generator().manual_seed(1)
     means0 = torch.tensor([[0.2, 0.2], [0.8, 0.3], [0.5, 0.9]], dtype=DT)
     if cov_type == 'full':
         cov0 = (0.02 * torch.eye(2, dtype=DT)).repeat(3, 1, 1)
@@ -375,25 +465,6 @@ def test_row_sample_weight_integer_weights_equal_duplication():
     assert torch.allclose(a.means_, b.means_, atol=1e-8) and torch.allclose(a.weights_, b.weights_, atol=1e-8)
 
 
-def test_missing_values_work_with_mean_and_covariance_bounds():
-    X = blobs(spread=1.3)
-    g = torch.Generator().manual_seed(0)
-    Xm = X.clone()
-    mask = torch.rand(Xm.shape, generator=g) < 0.1
-    mask[:, 0] &= ~mask[:, 1]
-    Xm[mask] = float('nan')
-    m = GaussianMixture(n_components=3, covariance_type='full', missing='em', random_state=0, max_iter=40,
-                        mean_bounds=(0.25, 0.8), covariance_bounds=(0.01, 0.1)).fit(Xm)
-    assert torch.all(m.means_ >= 0.25 - 1e-9) and torch.all(m.means_ <= 0.8 + 1e-9)
-
-
-def test_noise_component_works_with_mean_and_covariance_bounds():
-    X = blobs(spread=1.3)
-    m = GaussianMixture(n_components=3, covariance_type='diag', noise=True, random_state=0, max_iter=40,
-                        mean_bounds=(0.25, 0.8), covariance_bounds=(0.01, 0.1)).fit(X)
-    assert torch.all(m.means_ >= 0.25 - 1e-9) and torch.all(m.means_ <= 0.8 + 1e-9)
-
-
 def test_weight_bounds_with_a_dirichlet_prior():
     X = blobs()
     m = GaussianMixture(n_components=3, covariance_type='diag', random_state=0, max_iter=40,
@@ -470,11 +541,11 @@ def test_information_criteria_discount_fixed_parameters_only():
 # (g) documented errors
 # ---------------------------------------------------------------------------
 def test_invalid_arguments_raise():
-    with pytest.raises(ValueError, match='fixed_weights'):
-        GaussianMixture(n_components=3, fixed_weights=torch.tensor([0.5, 0.5, 0.5]))                  # does not sum to 1
-    with pytest.raises(ValueError, match='fixed_weights'):
-        GaussianMixture(n_components=3, fixed_weights=torch.tensor([0.5, 0.5]))                       # wrong length
-    with pytest.raises(ValueError, match='both'):
+    with pytest.raises(ValueError, match='weight_bounds'):
+        GaussianMixture(n_components=3, weight_bounds={'fixed': torch.tensor([0.5, 0.5, 0.5])})        # does not sum to 1
+    with pytest.raises(ValueError, match='weight_bounds'):
+        GaussianMixture(n_components=3, weight_bounds={'fixed': torch.tensor([0.5, 0.5])})             # wrong length
+    with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match='both'):
         GaussianMixture(n_components=3, fixed_weights=torch.tensor([0.4, 0.3, 0.3]), weight_bounds=(0.1, 0.9))
     with pytest.raises(ValueError, match='weight_bounds'):
         GaussianMixture(n_components=3, weight_bounds=(0.5, 0.9))                                     # sum(lo) > 1
@@ -511,10 +582,6 @@ def test_unsupported_combinations_raise():
                         covariance_bounds=(0.0, 1.0))
     with pytest.raises(NotImplementedError, match='GPCM'):
         GaussianMixture(n_components=3, covariance_type='EVE', covariance_bounds=(0.0, 1.0))
-    with pytest.raises(NotImplementedError, match='noise'):
-        GaussianMixture(n_components=3, noise=True, weight_bounds=(0.1, 0.6))
-    with pytest.raises(NotImplementedError, match='noise'):
-        GaussianMixture(n_components=3, noise=True, fixed_weights=torch.tensor([0.4, 0.3, 0.3]))
 
 
 def test_labels_and_feature_weights_are_rejected_at_fit_time():

@@ -15,7 +15,6 @@ deliberate convention difference.
 import torch
 import numpy as np
 from typing import Optional, Tuple
-from tqdm import tqdm
 
 
 class InsufficientClustersError(ValueError):
