@@ -210,13 +210,27 @@ score = ClusteringMetrics.silhouette_score(X, labels, n_components=gmm.n_compone
 ```
 
 If you do not want to choose $K$ at all, `GaussianMixture(n_components=None, ...)` infers it with a
-Dirichlet-process Gibbs sampler (see the [Dirichlet Process tutorial](../notebooks/11_dpgmm.ipynb)).
+Dirichlet-process Gibbs sampler. It needs an explicit prior; `suggest_priors` takes the scale of a cluster from the data (the number of
+groups is a guess of that scale, not the answer). Started from one cluster, with `weight_threshold` at 5% of the points so that
+`n_components_` counts the clusters that matter:
+
+```python
+prior = GaussianMixture.suggest_priors(X, n_components=10)
+dp = GaussianMixture(n_components=None, init_k=1, max_iter=50, weight_threshold=0.05 * len(X), mean_prior=prior[0],
+                     mean_precision_prior=prior[1], covariance_prior=prior[2], degrees_of_freedom_prior=prior[3]).fit(X)
+print(dp.n_components_)
+```
+
+The number is a result of the sampler, not an estimate with a guarantee: it depends on `alpha`, the prior, the start and the number of sweeps, and on overlapping data it can differ from what BIC picks, so read it next to the criteria above. The [Dirichlet Process tutorial](../notebooks/10_dpgmm.ipynb) explains how the sampler works, how to define the prior and when it finds the right number.
 
 ## Other Fitting Options
 
 ```python
 # Stochastic EM / SAEM / classification EM: other variants of the fitting loop
 gmm = GaussianMixture(n_components=3, n_features=2, algorithm='saem')
+
+# Gradient EM: optimiser steps (any torch.optim optimiser) on the expected complete-data log-likelihood instead of the closed-form M-step
+gmm = GaussianMixture(n_components=3, n_features=2, algorithm='gradient', optimizer='adam', lr=0.05)
 
 # Deterministic annealing: smooth the likelihood early on to avoid poor local optima
 gmm = GaussianMixture(n_components=3, n_features=2, temperature=(0.1, 30))
@@ -231,7 +245,7 @@ gmm = GaussianMixture(n_components=3, n_features=2).fit(X, labels=y_partial)
 ## Positive-Unlabeled Data
 
 For positive-unlabeled data use `PositiveUnlabeledMixture`; see
-[Semi-Supervised and PU Fitting](../notebooks/15_semi_supervised_pu.ipynb).
+[Semi-Supervised and PU Fitting](../notebooks/09_supervision.ipynb).
 
 ## Saving and Loading Models
 

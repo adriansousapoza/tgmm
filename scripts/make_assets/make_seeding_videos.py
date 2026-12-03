@@ -1,4 +1,4 @@
-"""Render the two videos of tutorials 20 and 21: how k-means++ seeding and Lloyd's algorithm (k-means) work.
+"""Render the two videos of the k-means++ and k-means tutorial (one per part): how k-means++ seeding and Lloyd's algorithm (k-means) work.
 
     python scripts/make_assets/make_seeding_videos.py        # or: make assets
 
@@ -33,7 +33,7 @@ X = X_TENSOR.numpy()
 
 
 # --------------------------------------------------------------------------------------------------------------------------------
-# k-means++ seeding (tutorial 20)
+# k-means++ seeding (Part 1 of the tutorial)
 # --------------------------------------------------------------------------------------------------------------------------------
 def kpp_trace(data, k, seed, power=2.0):
     """k-means++ seeding, step by step: the chosen indices and, for every step, the distances D(x) and the sampling probabilities.
@@ -95,7 +95,7 @@ def potential(data, centres):
 
 def make_kpp_video():
     trace = kpp_trace(X_TENSOR, K, SEED)
-    phi_kmeans = potential(X_TENSOR, GMMInitializer.kmeans(X_TENSOR, K, random_state=SEED))  # the cost after Lloyd's algorithm (tutorial 21)
+    phi_kmeans = potential(X_TENSOR, GMMInitializer.kmeans(X_TENSOR, K, random_state=SEED))  # the cost after Lloyd's algorithm (Part 2 of the tutorial)
     phi_seed = potential(X_TENSOR, X_TENSOR[trace["idx"]])
     plan = [(i, mode) for i in range(K) for mode in ("prob", "pick")] + [(K, "final")]
     far10 = []  # share of the sampling probability carried by the farthest 10% of the points, per step
@@ -109,7 +109,7 @@ def make_kpp_video():
             ax.set_aspect("equal")
             ax.set_title(f"seeding done: the {K} centres")
             ax2.axis("off")
-            ax2.text(0.02, 0.6, f"k-means cost of the seeds\n  $\\phi_{{seed}}$ = {phi_seed:,.0f}\n\nafter Lloyd's algorithm\n(tutorial 21)\n  $\\phi_{{k-means}}$ = {phi_kmeans:,.0f}",
+            ax2.text(0.02, 0.6, f"k-means cost of the seeds\n  $\\phi_{{seed}}$ = {phi_seed:,.0f}\n\nafter Lloyd's algorithm\n(Part 2 of the tutorial)\n  $\\phi_{{k-means}}$ = {phi_kmeans:,.0f}",
                      va="center")
         else:
             draw_step(ax, X, trace, i, show_pick=(mode == "pick"))
@@ -143,7 +143,7 @@ def make_kpp_video():
 
 
 # --------------------------------------------------------------------------------------------------------------------------------
-# k-means (Lloyd's algorithm, tutorial 21)
+# k-means (Lloyd's algorithm, Part 2 of the tutorial)
 # --------------------------------------------------------------------------------------------------------------------------------
 def lloyd_trace(data, init, max_iter=1000, atol=1e-4):
     """Lloyd's algorithm from the centres ``init``, keeping every iteration; mirrors ``GMMInitializer.kmeans`` (which starts from kpp seeding).

@@ -15,7 +15,7 @@
 
 import marimo
 
-__generated_with = "0.25.1"
+__generated_with = "0.25.2"
 app = marimo.App(width="medium")
 
 
@@ -38,7 +38,7 @@ def _():
     N_INIT = 1 if FAST else 5
     N_DRAW = 40 if FAST else 500  # samples drawn per constrained-sampling example
     N_BIG = 4000 if FAST else 50000  # samples drawn for the "does the sample match the model" checks
-    return MAX_ITER, N_BIG, N_DRAW, N_INIT
+    return MAX_ITER, N_BIG, N_DRAW
 
 
 @app.cell(hide_code=True)
@@ -80,7 +80,17 @@ def _():
     np.random.seed(SEED)
     torch.manual_seed(SEED)
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    return GaussianMixture, SEED, chi2, device, make_default_data, np, plot_gmm, plt, torch
+    return (
+        GaussianMixture,
+        SEED,
+        chi2,
+        device,
+        make_default_data,
+        np,
+        plot_gmm,
+        plt,
+        torch,
+    )
 
 
 @app.cell(hide_code=True)
@@ -102,9 +112,9 @@ def _(SEED, device, make_default_data):
 
 
 @app.cell
-def _(GaussianMixture, MAX_ITER, N_INIT, SEED, X, device, torch):
+def _(GaussianMixture, SEED, X, device, torch):
     X_tensor = torch.tensor(X, dtype=torch.float32, device=device)
-    gmm = GaussianMixture(n_components=4, covariance_type='full', max_iter=MAX_ITER, init_means='random', n_init=N_INIT, random_state=SEED, device=device)
+    gmm = GaussianMixture(n_components=4, covariance_type='full', random_state=SEED, device=device)
     gmm.fit(X_tensor)
     print('Converged:', gmm.converged_, f'after {gmm.n_iter_} iterations')
     print('weights_:', [round(_w, 3) for _w in gmm.weights_.tolist()])
@@ -242,7 +252,7 @@ def _(N_DRAW, gmm, np):
 
 
 @app.cell
-def _(component_samples, gmm, legend_labels, mixed_samples, plot_gmm, plt, X):
+def _(X, component_samples, gmm, legend_labels, mixed_samples, plot_gmm, plt):
     _nrows, _ncols = (3, 2)
     _fig, _axs = plt.subplots(_nrows, _ncols, figsize=(11, 4.5 * _nrows))
     _axs = _axs.flatten()
@@ -283,8 +293,6 @@ def _(mo):
     - **One constraint at a time.** Combining `std_radius`, `std_range`, `confidence`, `confidence_range` and the centre constraint raises `ValueError`; `center_point` and `center_radius` must be given together.
     - **Each point is drawn, then accepted or rejected.** For every output point `sample` first picks its component (from the weights, or from `component=`) and then redraws from that component until the constraint holds. The returned labels therefore still follow $\pi_k$, **not** the probability mass each component has inside the constrained region. That matters for `center_point`: a component that mostly lies outside the ball is still chosen with probability $\pi_k$ and must be redrawn many times.
     - **Rejection can fail.** If a point is not accepted after `max_attempts_per_sample` draws (default 1000) a `RuntimeError` is raised. Raise the limit for thin or far-out regions.
-
-    With `noise=True` only plain `sample(n)` is available (noise points get index `-1`); every constraint raises `NotImplementedError`.
     """)
     return
 
@@ -437,16 +445,6 @@ def _(N_BIG, SEED, chi2, np):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ## Sampling with a Noise Component
-
-    `sample(n)` is two-stage (a component is drawn from the weights, then a point from that component) and returns `(samples, indices)`. With a **noise component** (`noise=True`, see [16 -- Noise, Missing Values and Conditioning](16_noise_missing_conditioning.ipynb)) plain sampling also emits noise points, labelled `-1`.
-    """)
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
     ## Try it yourself (interactive version)
 
     The page you are reading shows the default setting of each control below. Open the interactive version (the link at the top of the page: molab, or `marimo edit` on your machine) to change them.
@@ -467,11 +465,27 @@ def _(mo):
     radius_widget = mo.ui.slider(0.25, 4.0, value=1.0, step=0.25, label='std_radius (σ)')
     confidence_widget = mo.ui.slider(0.1, 0.99, value=0.95, step=0.01, label='confidence')
     mo.vstack([mo.hstack([n_widget, component_widget], justify='start'), mo.hstack([mode_widget, radius_widget, confidence_widget], justify='start')])
-    return component_widget, confidence_widget, mode_widget, n_widget, radius_widget
+    return (
+        component_widget,
+        confidence_widget,
+        mode_widget,
+        n_widget,
+        radius_widget,
+    )
 
 
 @app.cell
-def _(X, component_widget, confidence_widget, gmm, legend_labels, mode_widget, n_widget, plot_gmm, plt, radius_widget):
+def _(
+    component_widget,
+    confidence_widget,
+    gmm,
+    legend_labels,
+    mode_widget,
+    n_widget,
+    plot_gmm,
+    plt,
+    radius_widget,
+):
     _kw = {}
     if component_widget.value != 'mixture':
         _kw['component'] = int(component_widget.value) - 1

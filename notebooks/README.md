@@ -1,7 +1,7 @@
 # tgmm tutorial notebooks
 
 The tutorials are [marimo](https://marimo.io) notebooks: plain Python files (`NN_name.py`), one per
-tutorial, numbered in the suggested reading order (see the
+tutorial, numbered in the suggested reading order (appendices are `a1_name.py`, `a2_name.py`, ...; see the
 [tutorial index](../docs/tutorials/index.md)). They are the source of truth. The `.ipynb` files that
 the documentation site renders are build artifacts, generated in CI (and by `make docs`) into
 `docs/notebooks/`, which is git-ignored.

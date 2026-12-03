@@ -175,13 +175,13 @@ def _(mo):
     $$
     P(x_j) = \frac{D(x_j)}{\sum_{j'=1}^{N} D(x_{j'})}, \qquad D(x_j) = \min_{l < i} \lVert x_j - \mu_l \rVert^2 .
     $$
-    Far-away points are likely to be chosen, so the centres spread out. Arthur & Vassilvitskii (2007) show the resulting k-means objective is within $O(\log K)$ of the optimum in expectation. (Step by step in [18 -- k-means++ Seeding](18_kmeans_plus_plus.ipynb).)
+    Far-away points are likely to be chosen, so the centres spread out. Arthur & Vassilvitskii (2007) show the resulting k-means objective is within $O(\log K)$ of the optimum in expectation. (Step by step in [A1 -- k-means++ Seeding](a1_kmeans.ipynb).)
 
     **`'kmeans'` (the default).** Start from k-means++ and run Lloyd's algorithm: alternate
     $$
     c_j = \arg\min_i \lVert x_j - \mu_i \rVert^2 \quad\text{(assign)}, \qquad \mu_i = \frac{1}{|C_i|}\sum_{x_j \in C_i} x_j \quad\text{(update)}
     $$
-    until the centres stop moving. Each step does not increase $\sum_j \lVert x_j - \mu_{c_j}\rVert^2$, so this converges to a local minimum of the k-means objective, which is usually a good place for EM to start. (Step by step in [19 -- k-means (Lloyd's Algorithm)](19_kmeans.ipynb).)
+    until the centres stop moving. Each step does not increase $\sum_j \lVert x_j - \mu_{c_j}\rVert^2$, so this converges to a local minimum of the k-means objective, which is usually a good place for EM to start. (Step by step in [A1 -- k-means (Lloyd's Algorithm)](a1_kmeans.ipynb).)
 
     **`'maxdist'`.** Farthest-first traversal. After a random first pick, repeatedly choose
     $$
@@ -189,7 +189,7 @@ def _(mo):
     $$
     then re-select the first centre as $\mu_1 = \arg\max_x \min_{l \ge 2} \lVert x - \mu_l \rVert$ so the arbitrary first pick does not bias the result. This is Gonzalez's (1985) farthest-first traversal, the classical 2-approximation for the *k-center* objective (minimise the largest distance to a centre), not for the k-means objective or the likelihood. It spreads centres maximally, but outliers are by definition the farthest points, so it is sensitive to them; its only randomness is the first pick (torch's global RNG).
 
-    HDBSCAN can also propose $K$, the means, weights and covariances from its cluster assignments: see [12 -- HDBSCAN](12_hdbscan.ipynb); the result is passed as init tensors.
+    HDBSCAN can also propose $K$, the means, weights and covariances from its cluster assignments: see [11 -- HDBSCAN](11_hdbscan.ipynb); the result is passed as init tensors.
 
     The next figure shows where each method puts its four initial centres (red crosses) for one seed (the static docs page shows seed 0; the interactive version at the end of the notebook has a **seed** slider), and, as the sixth panel, a start you place yourself with `init_means=<tensor>`: four hand-placed points above the data, outside its distribution. `random`, `points` and `maxdist` use the global torch seed; `kpp` and `kmeans` take a `random_state` argument; the custom tensor does not depend on the seed. `random`, `points` and `maxdist` move around a lot from seed to seed, while `kmeans` varies much less (it ends on one of only a few different solutions).
     """)
@@ -289,7 +289,7 @@ def _(GaussianMixture, MAX_ITER, N_SEEDS, device, generate_gmm_data, mo, np, tor
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    **Which one to use.** `kmeans` (the default) is the robust choice: it is cheap compared with EM and puts the centres where the clusters are ([19 -- k-means (Lloyd's Algorithm)](19_kmeans.ipynb) shows it step by step). `kpp` is the randomized, outlier-tolerant version of farthest-first and a good lighter-weight alternative ([18 -- k-means++ Seeding](18_kmeans_plus_plus.ipynb)). Use `maxdist` only for clean, well separated data. The random methods (`random`, `points`, `kpp`) should be combined with `n_init` (below). Variants such as *greedy* k-means++ (several candidates per step, keep the best) and robust farthest-first traversals (trim outliers first, or start from the densest point) reduce these weaknesses further; tgmm does not implement them, but you can build such centres yourself and pass them as a tensor.
+    **Which one to use.** `kmeans` (the default) is the robust choice: it is cheap compared with EM and puts the centres where the clusters are ([A1 -- k-means (Lloyd's Algorithm)](a1_kmeans.ipynb) shows it step by step). `kpp` is the randomized, outlier-tolerant version of farthest-first and a good lighter-weight alternative ([A1 -- k-means++ Seeding](a1_kmeans.ipynb)). Use `maxdist` only for clean, well separated data. The random methods (`random`, `points`, `kpp`) should be combined with `n_init` (below). Variants such as *greedy* k-means++ (several candidates per step, keep the best) and robust farthest-first traversals (trim outliers first, or start from the densest point) reduce these weaknesses further; tgmm does not implement them, but you can build such centres yourself and pass them as a tensor.
     """)
     return
 

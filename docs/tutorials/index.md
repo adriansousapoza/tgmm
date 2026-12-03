@@ -12,30 +12,23 @@ and the settings (the first tutorial lets you move, reshape, add and remove the 
 2. [**Covariance Types**](../notebooks/02_covariance_types.ipynb): the six classic types and the 14 GPCM models, and how each is estimated
 3. [**Initialization**](../notebooks/03_initialization.ipynb): means, covariances, weights and `n_init`
 4. [**Priors (MAP and NIW)**](../notebooks/04_priors.ipynb): regularising the fit with prior distributions
-5. [**Sampling**](../notebooks/05_sampling.ipynb): drawing from a fitted mixture, with and without constraints
+5. [**Constraints, Frozen Components and Sample Weights**](../notebooks/05_constraints_and_weights.ipynb): telling the fit what you know with lower and upper bounds (or a fixed value) on the weights, means and covariances, per component, and fitting weighted rows
+6. [**Sampling**](../notebooks/06_sampling.ipynb): drawing from a fitted mixture, with and without constraints
 
 ## Fitting and evaluation
 
-6. [**Visualization**](../notebooks/06_visualise.ipynb): `plot_gmm` and friends
-7. [**Classification EM (CEM)**](../notebooks/07_cem.ipynb)
-8. [**Supervised Fitting**](../notebooks/08_supervised_gmm.ipynb)
-9. [**Metrics and Evaluation**](../notebooks/09_metrics.ipynb)
-10. [**PCA Plotting**](../notebooks/10_pca_plotting.ipynb)
+7. [**Metrics, Scores and Distances**](../notebooks/07_metrics.ipynb): the information criteria, the unsupervised indices, the supervised scores (confusion matrix first) and eight distances between distributions, on mixtures with 1 to 9 components
+8. [**EM Variants**](../notebooks/08_cem_stochastic_em.ipynb): CEM, SEM, DAEM, SAEM, online EM and gradient EM (with `torch.optim` optimisers), each compared with EM on the 1-D example of the introduction through its responsibilities, and a table of when each is worth using
+9. [**Supervised, Semi-Supervised and PU Fitting**](../notebooks/09_supervision.ipynb): `fit(X, labels=...)` with all, some or only the positive labels, on the four default blobs
 
 ## Nonparametric and robust methods
 
-11. [**Dirichlet Process Mixtures**](../notebooks/11_dpgmm.ipynb): stick-breaking and Gibbs sampling
-12. [**HDBSCAN**](../notebooks/12_hdbscan.ipynb)
-13. [**Model Selection (BIC, AIC, ICL)**](../notebooks/13_model_selection.ipynb)
-14. [**Stochastic EM, Annealing and SAEM**](../notebooks/14_stochastic_em.ipynb)
+10. [**Dirichlet Process Mixtures**](../notebooks/10_dpgmm.ipynb): stick-breaking and Gibbs sampling in plain steps, how to define the prior (and what a very restrictive or a very loose one does), and a video of the sampler finding four clusters on the four default blobs
+11. [**HDBSCAN**](../notebooks/11_hdbscan.ipynb)
+12. [**Model Selection (BIC, AIC, ICL)**](../notebooks/12_model_selection.ipynb): the criteria and `select_model`, then which Gaussian mixture to use for few or many points, high dimensions, many components, noise and non-Gaussian data, with one experiment for each
 
-## Further features
+## Appendix
 
-15. [**Semi-Supervised and PU Fitting**](../notebooks/15_semi_supervised_pu.ipynb)
-16. [**Noise, Missing Values and Conditioning**](../notebooks/16_noise_missing_conditioning.ipynb)
-17. [**Constraints, Frozen Components and Sample Weights**](../notebooks/17_constraints_and_weights.ipynb)
+A1. [**k-means++ and k-means (Lloyd's Algorithm) Step by Step**](../notebooks/a1_kmeans.ipynb): how `init_means='kpp'` picks its centres and how `init_means='kmeans'` iterates, with the sampling probabilities, the Voronoi regions, the centroid paths and the inertia
 
-## Algorithm walk-throughs
-
-18. [**k-means++ Seeding Step by Step**](../notebooks/18_kmeans_plus_plus.ipynb): how `init_means='kpp'` picks its centres, with the sampling probabilities drawn at every step
-19. [**k-means (Lloyd's Algorithm) Step by Step**](../notebooks/19_kmeans.ipynb): how `init_means='kmeans'` iterates, with the Voronoi regions, the centroid paths and the inertia
+A2. [**Benchmarks Against Other Packages**](../notebooks/a2_benchmarks.ipynb): the Gaussian mixture, the indices, the scores and the distances checked against scikit-learn, torchmetrics, hdbscan, POT, GeomLoss, scipy and pomegranate, on identical inputs

@@ -855,7 +855,7 @@ def _(mo):
     mo.md(r"""
     More free parameters always fit the four clusters at least as well, so the log-likelihood alone cannot say
     which structure a dataset supports. That question, together with the number of components, is the subject of
-    [13 -- Model Selection](13_model_selection.ipynb), which sweeps all 14 models on real and synthetic data.
+    [12 -- Model Selection](12_model_selection.ipynb), which sweeps all 14 models on real and synthetic data.
     """)
     return
 

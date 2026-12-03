@@ -262,7 +262,7 @@ def _(mo):
     mo.md(r"""
     ## 3. A 1-D Example
 
-    We start with the simplest case: one feature ($d=1$), generated from three true Gaussian components so that there is ground truth to compare the fit with. (The EM runs in this section and the next were recorded ahead of time, one E-step and one M-step at a time with `tgmm`'s internal `_e_step` / `_m_step` methods, so that every iteration can be shown as a video; [06 -- Visualization](06_visualise.ipynb) introduces `plot_gmm`, which is used for the rest of this notebook.)
+    We start with the simplest case: one feature ($d=1$), generated from three true Gaussian components so that there is ground truth to compare the fit with. (The EM runs in this section and the next were recorded ahead of time, one E-step and one M-step at a time with `tgmm`'s internal `_e_step` / `_m_step` methods, so that every iteration can be shown as a video; [`plot_gmm`](../api/plotting.md) draws the figures for the rest of this notebook.)
     """)
     return
 
@@ -507,12 +507,12 @@ def _(mo):
     mo.md(r"""
     ## 7. Visualizing the Fitted Model: One Command per View
 
-    Each panel is the output of one method of the fitted `gmm`, drawn with `plot_gmm` (introduced properly in [06 -- Visualization](06_visualise.ipynb)):
+    Each panel is the output of one method of the fitted `gmm`, drawn with `plot_gmm` (documented in the [plotting API reference](../api/plotting.md)):
 
     - **`gmm.fit(X)`** (top left): the learned `means_` and `covariances_`, drawn as the fitted covariance ellipses (1, 2 and 3 standard deviations) over the data, with the means as black hexagons. The box in its corner shows the information criteria `gmm.bic(X)`, `gmm.aic(X)` and `gmm.icl(X)` (lower is better; defined below the plots).
     - **`gmm.score_samples(X)`** (top right): each point coloured by its log-likelihood $\log p(x_i\mid\theta)$; points far from every component are the unlikely ones. The title also shows its average, `gmm.score(X)`.
     - **`gmm.predict(X)`** (bottom left): the hard cluster label of every point.
-    - **`gmm.sample(n)`** (bottom right): new points drawn from the fitted mixture, in the same grey as the data in the first panel and without the ellipses, so you can compare them with the original data (more in [05 -- Sampling](05_sampling.ipynb)). Unlike the predictions, which colour the *real* points by their cluster, the samples carry no label here: if the model is good the grey cloud looks like the data.
+    - **`gmm.sample(n)`** (bottom right): new points drawn from the fitted mixture, in the same grey as the data in the first panel and without the ellipses, so you can compare them with the original data (more in [06 -- Sampling](06_sampling.ipynb)). Unlike the predictions, which colour the *real* points by their cluster, the samples carry no label here: if the model is good the grey cloud looks like the data.
 
     Below them, `gmm.predict_proba(X)` is drawn one component at a time, for the observed data and for the generated samples. The information criteria are defined and checked right after the plots.
     """)

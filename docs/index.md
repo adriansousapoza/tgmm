@@ -9,7 +9,7 @@
 **tgmm** is a flexible, GPU-accelerated implementation of Gaussian Mixture Models (GMM) in PyTorch.
 It supports EM, MAP and Gibbs-sampling (Dirichlet-process) estimation, 14 covariance structures,
 several EM variants, fixed values and bounds on the parameters, semi-supervised and
-positive-unlabeled learning, a uniform noise component, missing-value EM, marginal/conditional
+positive-unlabeled learning, marginal/conditional
 distributions, several initialisation strategies (k-means, k-means++, ...), model selection,
 and a comprehensive suite of clustering metrics and visualization tools.
 
@@ -89,39 +89,48 @@ The core `GaussianMixture` class supports:
   codes (`'EII'`, `'VEI'`, `'EVE'`, `'VVV'`, ...), which decompose each covariance into volume, shape and
   orientation -- see [Covariance Types](notebooks/02_covariance_types.ipynb)
 - **Estimation**: MLE, or MAP with Dirichlet / Gaussian / Inverse-Wishart / Normal-Inverse-Wishart priors
-- **Algorithms**: `algorithm='em'`, `'cem'` (Classification EM), `'sem'` (Stochastic EM) or `'saem'`
-  (Stochastic Approximation EM); `temperature` adds deterministic annealing; `batch_size` / `step_size` give
+- **Algorithms**: `algorithm='em'`, `'cem'` (Classification EM), `'sem'` (Stochastic EM), `'saem'`
+  (Stochastic Approximation EM) or `'gradient'` (gradient EM: any `torch.optim` optimiser in place of the M-step);
+  `temperature` adds deterministic annealing; `batch_size` / `step_size` give
   memory-bounded, mini-batch and online EM (plus `partial_fit` for streams); `convergence='aitken'`
   adds an accelerated stopping rule
 - **Dirichlet-process mixtures**: `GaussianMixture(n_components=None, ...)` runs a collapsed Gibbs
-  sampler that infers the number of components
+  sampler that infers the number of clusters; started from one cluster (`init_k=1`) and counting the clusters with more than
+  5% of the points (`weight_threshold`), it finds the four blobs of the tutorials ([Dirichlet Process Mixtures](notebooks/10_dpgmm.ipynb))
 - **Initialization**: multiple strategies via `GMMInitializer`
 - **Model selection**: `bic` / `aic` / `icl` methods, and `select_model` to sweep `n_components` and all 14
-  covariance codes at once ([Model Selection tutorial](notebooks/13_model_selection.ipynb))
+  covariance codes at once ([Model Selection tutorial](notebooks/12_model_selection.ipynb))
 
 ### 2. Semi-supervised and positive-unlabeled learning
 
 `GaussianMixture` supports `fit(X, labels=...)` with `-1` for unknown rows (semi-supervised EM, multiple components
 per class), and `PositiveUnlabeledMixture` handles positive-unlabeled (PU) learning under the SCAR assumption.
-See [Semi-Supervised and PU Fitting](notebooks/15_semi_supervised_pu.ipynb).
+See [Semi-Supervised and PU Fitting](notebooks/09_supervision.ipynb).
 
-### 3. Noise, missing values and conditioning
+### 3. Marginals and conditioning
 
-`noise=True` adds a uniform noise component that labels strays `-1`; `missing='em'` fits data with `NaN` entries and
-`impute`s them; `GaussianMixture.marginal` / `condition` give marginal and conditional distributions (Gaussian mixture
-regression); and `frozen_components` and `sample_weight` control what EM may change. See [Noise, Missing Values and Conditioning](notebooks/16_noise_missing_conditioning.ipynb).
+`GaussianMixture.marginal` / `condition` give marginal and conditional distributions (Gaussian mixture
+regression). See [`ConditionalGaussianMixture`](api/conditional-gaussian-mixture.md).
+
+### 3b. Constraints and weighted rows
+
+`weight_bounds`, `mean_bounds` and `covariance_bounds` take a lower bound, an upper bound, both, or a fixed value (`{'fixed': ...}`), each per component;
+`frozen_components` holds components at their initial values and `sample_weight` fits weighted rows. See
+[Constraints, Frozen Components and Sample Weights](notebooks/05_constraints_and_weights.ipynb).
 
 ### 4. Clustering metrics
 
 `ClusteringMetrics` provides unsupervised indices (Silhouette, Davies-Bouldin, Calinski-Harabasz, Dunn,
 WB-Index, Wemmert-Gancarski, DBCV) and supervised metrics (ARI, NMI/AMI, purity, homogeneity,
-completeness, V-measure, confusion matrix and classification report). See
-[Metrics and Evaluation](notebooks/09_metrics.ipynb).
+completeness, V-measure, confusion matrix and classification report), and `tgmm.divergences` compares fitted mixtures and samples
+(L2, Cauchy-Schwarz, mixture-Wasserstein, Jensen-Shannon, Sinkhorn, MMD, energy distance). See
+[Metrics, Scores and Distances](notebooks/07_metrics.ipynb).
 
 ### 5. Density-based clustering
 
 `HDBSCAN` is a PyTorch implementation of hierarchical density-based clustering -- no `K` needed,
-non-convex clusters, explicit noise points (see the [HDBSCAN tutorial](notebooks/12_hdbscan.ipynb)).
+non-convex clusters, explicit noise points, and `HDBSCAN(n_clusters=K)` to ask for exactly `K` clusters (see the
+[HDBSCAN tutorial](notebooks/11_hdbscan.ipynb)).
 
 ### 6. Building blocks
 
@@ -132,7 +141,8 @@ chunked, online and streaming fitting) and `BaseMixture` (the EM machinery share
 
 `plot_gmm` draws component ellipses at several confidence levels, cluster / ground-truth / log-likelihood
 coloring, initial vs. final means and weight-scaled markers for 2-D data
-(`plot_gmm` itself requires 2-D data -- project higher-dimensional data first).
+(`plot_gmm` itself requires 2-D data -- project higher-dimensional data first, as the [plotting API page](api/plotting.md) explains).
+Every option is documented in the [plotting API reference](api/plotting.md).
 
 ## Citation
 

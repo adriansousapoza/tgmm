@@ -90,9 +90,9 @@ def _():
     from scipy.ndimage import gaussian_filter
 
 
-    from tgmm import GaussianMixture, GMMInitializer, confidence_ellipse_std_devs, generate_gmm_data, plot_gmm
+    from tgmm import GaussianMixture, GMMInitializer, confidence_ellipse_std_devs, plot_gmm
     from tgmm.plotting import CATEGORICAL_PALETTE
-    from tutorial_data import default_blobs, make_default_data
+    from tutorial_data import make_default_data
 
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     # --- figure style (see notebooks/README.md) ---
@@ -117,11 +117,9 @@ def _():
         GMMInitializer,
         GaussianMixture,
         SEED,
-        default_blobs,
         device,
         fig_size,
         gaussian_filter,
-        generate_gmm_data,
         invgamma,
         make_default_data,
         np,
@@ -142,7 +140,7 @@ def _(SEED, device, make_default_data):
     legend_labels = [f'Component {i + 1}' for i in range(4)]
     n_features = X.shape[1]
     n_components = 4
-    return X, X_tensor, legend_labels, n_components, n_features
+    return X, X_tensor, n_components, n_features
 
 
 @app.cell(hide_code=True)
@@ -212,7 +210,7 @@ def _(mo):
     - **Large $\alpha$ ($\alpha \gg 1$):**
       With a large $\alpha$, the distribution becomes more concentrated around the center of the simplex, promoting balanced weights across all components.
 
-    The plots below visualize how different $\alpha$ values affect the Dirichlet density over a ternary plot.
+    The plots below visualize how different $\alpha$ values affect the Dirichlet density over a ternary plot (each corner is one component with weight 1; the colour is the density, brighter is higher, and every panel has its own colour scale). Reading them in order: $(1,1,1)$ is flat; $(1,1,2)$ tilts the density toward the corner of the component with the larger $\alpha$ and $(1,2,2)$ toward the edge between the two components with the larger $\alpha$; $(2,2,2)$ and $(8,8,8)$ concentrate around the centre, more tightly for the larger $\alpha$; and $(0.5,0.5,0.5)$ goes the other way, the density grows toward the edges and corners, so the weights prefer to be sparse. For $\alpha<1$ the density diverges at the boundary, so that panel caps it at its 98th percentile and spaces the levels logarithmically.
     """)
     return
 
@@ -229,7 +227,7 @@ def _(fig_size, np, plt, scipy):
         a1, a2, a3 = alpha
         B = scipy.special.gamma(a1) * scipy.special.gamma(a2) * scipy.special.gamma(a3) / scipy.special.gamma(a1 + a2 + a3)
         return x ** (a1 - 1) * y ** (a2 - 1) * z ** (a3 - 1) / B
-    alpha_list = [((2, 2, 2), 'Dirichlet Density (α=2,2,2)'), ((8, 8, 8), 'Dirichlet Density (α=8,8,8)'), ((1, 1, 2), 'Dirichlet Density (α=1,1,2)'), ((1, 2, 2), 'Dirichlet Density (α=1,2,2)'), ((2, 4, 8), 'Dirichlet Density (α=2,4,8)'), ((1, 1, 1), 'Dirichlet Density (α=1,1,1)')]
+    alpha_list = [((1, 1, 1), 'Dirichlet Density (α=1,1,1)'), ((1, 1, 2), 'Dirichlet Density (α=1,1,2)'), ((1, 2, 2), 'Dirichlet Density (α=1,2,2)'), ((2, 2, 2), 'Dirichlet Density (α=2,2,2)'), ((8, 8, 8), 'Dirichlet Density (α=8,8,8)'), ((0.95, 0.95, 0.95), 'Dirichlet Density (α=0.95,0.95,0.95)')]
     N = 200
     a_vals = np.linspace(0.0001, 0.9999, N)
     b_vals = np.linspace(0.0001, 0.9999, N)
@@ -243,13 +241,19 @@ def _(fig_size, np, plt, scipy):
     _fig, _axes = plt.subplots(nrows=_nrows, ncols=_ncols, subplot_kw={'projection': 'ternary'}, figsize=fig_size(_nrows, _ncols))
     for _ax, (_alpha, _title) in zip(_axes.flat, alpha_list):
         densities = dirichlet_pdf(x_grid, y_grid, z_grid, _alpha)
+        _levels = 15
+        if min(_alpha) < 1:
+            # for alpha < 1 the density diverges at the edges and corners (it is 3e8 in the corners here): cap it at its 98th percentile
+            # and space the levels logarithmically, otherwise the whole triangle is one colour
+            densities = np.minimum(densities, np.percentile(densities, 98))
+            _levels = np.geomspace(densities.min(), densities.max(), 16)
         vertices = [(0, 0, 1), (0, 1, 0), (1, 0, 0), (0, 0, 1)]
         _ax.plot([v[0] for v in vertices], [v[1] for v in vertices], [v[2] for v in vertices], color='k')
-        triang = _ax.tricontourf(x_grid, y_grid, z_grid, densities, levels=15, cmap='viridis')
+        triang = _ax.tricontourf(x_grid, y_grid, z_grid, densities, levels=_levels, cmap='viridis')
         _ax.tricontour(x_grid, y_grid, z_grid, densities, levels=triang.levels, colors='k', linewidths=0.5)
         _ax.grid(False)
         _ax.set_title(_title)
-    plt.suptitle('Different Dirichlet Distributions', y=1.05)
+    plt.suptitle('Different Dirichlet Distributions', y=1.02)
     plt.tight_layout()
     plt.gcf()
     return
@@ -263,7 +267,7 @@ def _(mo):
     Weight priors directly influence the mixing proportions of the GMM. Here, we compare the effects of setting a very small versus a very large $\alpha$ value:
 
     - **Small $\alpha$ ($<1$):** removes about $1-\alpha_k$ pseudo-observations from each component. That only matters for sparsely populated components, so with well-populated components like these (hundreds of points each) the weights stay at the maximum-likelihood values; the prior sparsifies a fit only where a component is already close to empty.
-    - **Large $\alpha$:** pulls the weights toward equal values whatever the data say, so all components end up with roughly the same weight.
+    - **Large $\alpha$:** pulls the weights toward equal values whatever the data say, so all components end up with roughly the same weight. The stronger the prior relative to the number of points (here 3000), the closer to equal: $\alpha=100$ only evens the weights out a little, $\alpha=1000$ much more and $\alpha=10000$ almost completely.
 
     With a Dirichlet prior $\mathrm{Dir}(\alpha_1,\dots,\alpha_K)$ (`weight_concentration_prior`), tgmm's M-step replaces the maximum-likelihood weights $\pi_k = n_k / n$ by the MAP estimate
 
@@ -280,6 +284,7 @@ def _(mo):
 
 @app.cell
 def _(
+    CONF95,
     GaussianMixture,
     MAX_ITER,
     SEED,
@@ -292,19 +297,16 @@ def _(
     np,
     plot_gmm,
     plt,
-    torch,
-    CONF95,
 ):
-    weigths = np.array([0.0001, 10000.0])
-    _weights = [torch.tensor([weight], device=device) for weight in weigths]
-    _nrows, _ncols = (2, 1)
+    weigths = np.array([0.0001, 100.0, 1000.0, 10000.0])
+    _nrows, _ncols = (2, 2)
     _figsize = fig_size(_nrows, _ncols)
     _fig, _axs = plt.subplots(nrows=_nrows, ncols=_ncols, figsize=_figsize)
     _fig.suptitle('Different Priors: Small vs Large Weight')
-    for _ax, _weight in zip(_axs, weigths):
+    for _ax, _weight in zip(_axs.ravel(), weigths):
         _gmm_weight_prior = GaussianMixture(n_features=n_features, n_components=n_components, covariance_type='full', max_iter=MAX_ITER, device=device, weight_concentration_prior=_weight, random_state=SEED, init_means='random')
         _gmm_weight_prior.fit(X_tensor)
-        plot_gmm(X=X, gmm=_gmm_weight_prior, ax=_ax, title=f'alpha={_weight.item()}\nLL={_gmm_weight_prior.lower_bound_:.4f}', scale_alpha_by_weight=True, scale_size_by_weight=False, ellipse_std_devs=CONF95)
+        plot_gmm(X=X, gmm=_gmm_weight_prior, ax=_ax, title=f'alpha={_weight:g}\nLL={_gmm_weight_prior.lower_bound_:.4f}', scale_alpha_by_weight=True, scale_size_by_weight=False, ellipse_std_devs=CONF95)
     plt.tight_layout()
     plt.gcf()
     return
@@ -315,13 +317,14 @@ def _(mo):
     mo.md(r"""
     ## Unbalanced Weight Priors: Dominant Component Effect
 
-    In this example, we apply unbalanced weight priors by assigning one component a significantly higher concentration parameter than the others. As expected, the dominant components capture a larger share of the data than they would without the prior (the ellipses are drawn with transparency scaled by the fitted weight). The log-likelihood in each title is lower than for the unconstrained fit, because the prior pushes the weights away from the data's own proportions, but it does not simply fall as more components become dominant: which local maximum EM reaches matters as well.
+    In this example, we apply unbalanced weight priors by assigning some components a significantly higher concentration parameter than the others: one, two or three dominant components, and finally a single component whose prior is ten times stronger still. As expected, the dominant components capture a larger share of the data than they would without the prior (the ellipses are drawn with transparency scaled by the fitted weight). The log-likelihood in each title is lower than for the unconstrained fit, because the prior pushes the weights away from the data's own proportions, but it does not simply fall as more components become dominant: which local maximum EM reaches matters as well. The last panel shows the limit: a prior that is strong compared with the 3000 points lets one component absorb almost everything, and the others fade out (their ellipses are nearly transparent).
     """)
     return
 
 
 @app.cell
 def _(
+    CONF95,
     GaussianMixture,
     MAX_ITER,
     SEED,
@@ -334,22 +337,22 @@ def _(
     plot_gmm,
     plt,
     torch,
-    CONF95,
 ):
     # Example: One dominant prior and three nearly zero priors.
-    # Here, we expect the first component to dominate.
+    # Here, we expect the first component to dominate; the last panel makes that prior ten times stronger.
     weight1 = torch.tensor([1000.0, 1, 1, 1], device=device)
     weight2 = torch.tensor([1000.0, 1000.0, 1, 1], device=device)
     weight3 = torch.tensor([1000.0, 1000.0, 1000.0, 1], device=device)
-    _weights = [weight1, weight2, weight3]
-    _nrows, _ncols = (len(_weights), 1)
+    weight4 = torch.tensor([10000.0, 1, 1, 1], device=device)  # one component ten times stronger still
+    _weights = [weight1, weight2, weight3, weight4]
+    _nrows, _ncols = (2, 2)
     _figsize = fig_size(_nrows, _ncols)
     _fig, _axs = plt.subplots(nrows=_nrows, ncols=_ncols, figsize=_figsize)
     _fig.suptitle('Different Priors: Unbalanced Weights')
-    for _ax, _weight in zip(_axs, _weights):
+    for _ax, _weight in zip(_axs.ravel(), _weights):
         _gmm_weight_prior = GaussianMixture(n_features=n_features, n_components=n_components, covariance_type='full', max_iter=MAX_ITER, device=device, weight_concentration_prior=_weight, random_state=SEED, init_means='random')
         _gmm_weight_prior.fit(X_tensor)
-        plot_gmm(X=X, gmm=_gmm_weight_prior, ax=_ax, title=f'alpha={_weight.tolist()}\nLL={_gmm_weight_prior.lower_bound_:.4f}', scale_alpha_by_weight=True, scale_size_by_weight=False, ellipse_std_devs=CONF95)
+        plot_gmm(X=X, gmm=_gmm_weight_prior, ax=_ax, title=f'alpha={[int(_a) for _a in _weight.tolist()]}\nLL={_gmm_weight_prior.lower_bound_:.4f}', scale_alpha_by_weight=True, scale_size_by_weight=False, ellipse_std_devs=CONF95)
     plt.tight_layout(rect=[0, 0, 1, 0.98])
     plt.gcf()
     return
@@ -394,21 +397,30 @@ def _(mo):
 
 
 @app.cell
-def _(GMMInitializer, X_tensor, device, fig_size, n_components, np, plt, CATEGORICAL_PALETTE):
+def _(
+    CATEGORICAL_PALETTE,
+    GMMInitializer,
+    X_tensor,
+    device,
+    fig_size,
+    n_components,
+    np,
+    plt,
+):
     # Visualize the mean prior distributions as 1D Gaussians
-    _precision_values = [1, 10, 1000]
+    _precision_values = [0.1, 1, 10, 100]
     _init_means_kmeans = GMMInitializer.kmeans(X_tensor.cpu(), k=n_components)
     # Create the initial means using K-means on the CPU
     _mean_prior = _init_means_kmeans.clone().to(device)
     x_range = np.linspace(-3, 5, 1000)
-    _nrows, _ncols = (len(_precision_values), 1)
+    _nrows, _ncols = (2, 2)
     # Create a range for plotting the Gaussian distributions
     _figsize = fig_size(_nrows, _ncols)
     _fig, _axs = plt.subplots(nrows=_nrows, ncols=_ncols, figsize=_figsize)
     _fig.suptitle('Mean Prior Distributions (1D Visualization)', y=1)
     colors = CATEGORICAL_PALETTE[:4]
     component_labels = [f'Component {i + 1}' for i in range(n_components)]
-    for _ax, _precision in zip(_axs, _precision_values):
+    for _ax, _precision in zip(_axs.ravel(), _precision_values):
         prior_std = 1.0 / np.sqrt(_precision)
         for _i in range(n_components):
             mean_val = _mean_prior[_i, 0].cpu().numpy()
@@ -427,6 +439,7 @@ def _(GMMInitializer, X_tensor, device, fig_size, n_components, np, plt, CATEGOR
 
 @app.cell
 def _(
+    CONF95,
     GMMInitializer,
     GaussianMixture,
     MAX_ITER,
@@ -439,17 +452,16 @@ def _(
     n_features,
     plot_gmm,
     plt,
-    CONF95,
 ):
     # Define a list of precision values to compare
-    _precision_values = [1, 100.0, 1000.0]
+    _precision_values = [1, 10, 100, 1000]
     _init_means_kmeans = GMMInitializer.kmeans(X_tensor.cpu(), k=n_components)
     # Create the initial means using K-means on the CPU
     _mean_prior = _init_means_kmeans.clone().to(device)
-    _nrows, _ncols = (len(_precision_values), 1)
+    _nrows, _ncols = (2, 2)
     _figsize = fig_size(_nrows, _ncols)
     _fig, _axs = plt.subplots(nrows=_nrows, ncols=_ncols, figsize=_figsize)
-    for _ax, _precision in zip(_axs, _precision_values):
+    for _ax, _precision in zip(_axs.ravel(), _precision_values):
         gmm_mean_prior = GaussianMixture(n_features=n_features, n_components=n_components, covariance_type='full', max_iter=MAX_ITER, device=device, mean_prior=_mean_prior, mean_precision_prior=_precision, random_state=SEED, init_means=_mean_prior)
         gmm_mean_prior.fit(X_tensor)
         _title = f'Mean Prior (precision={_precision})\nLL={gmm_mean_prior.lower_bound_:.2f}'
@@ -546,7 +558,7 @@ def _(mo):
     mo.md(r"""
     ## Visualizing the Inverse Gamma Distribution
 
-    The three panels below demonstrate the following scenarios:
+    The three panels below (the first two side by side, the third across the bottom) demonstrate the following scenarios:
 
     1. **Varying $\alpha$ with Fixed $\theta$:**
        How changes in the shape parameter alter the spread and concentration of the distribution.
@@ -561,9 +573,11 @@ def _(mo):
 
 
 @app.cell
-def _(invgamma, np, plt):
+def _(fig_size, invgamma, np, plt):
     _x = np.linspace(0.001, 2, 1000)
-    _fig, _axes = plt.subplots(3, 1, figsize=(6.5, 13.5))
+    _fig = plt.figure(figsize=fig_size(2, 2))
+    _gs = _fig.add_gridspec(2, 2)  # two columns: panels 1 and 2 side by side, panel 3 (the longest title) across the bottom
+    _axes = [_fig.add_subplot(_gs[0, 0]), _fig.add_subplot(_gs[0, 1]), _fig.add_subplot(_gs[1, :])]
     fixed_theta = 1
     alphas = [1, 2, 3, 7]
     # -------------------------------
@@ -758,6 +772,7 @@ def _(mo):
 
 @app.cell
 def _(
+    CONF95,
     GaussianMixture,
     MAX_ITER,
     X,
@@ -770,7 +785,6 @@ def _(
     plot_gmm,
     plt,
     torch,
-    CONF95,
 ):
     _data_covariance = np.cov(X_tensor.cpu().numpy(), rowvar=False)  # shape (2, 2)
     _data_covariance = torch.tensor(_data_covariance, dtype=torch.float32, device=device)
@@ -806,6 +820,7 @@ def _(mo):
 
 @app.cell
 def _(
+    CONF95,
     GaussianMixture,
     MAX_ITER,
     X,
@@ -818,7 +833,6 @@ def _(
     plot_gmm,
     plt,
     torch,
-    CONF95,
 ):
     _data_covariance = np.cov(X_tensor.cpu().numpy(), rowvar=False)  # shape (2, 2)
     _data_covariance = torch.tensor(_data_covariance, dtype=torch.float32, device=device)
@@ -853,6 +867,7 @@ def _(mo):
 
 @app.cell
 def _(
+    CONF95,
     GaussianMixture,
     MAX_ITER,
     X,
@@ -865,7 +880,6 @@ def _(
     plot_gmm,
     plt,
     torch,
-    CONF95,
 ):
     # Compute data covariance from the tensor data.
     _data_covariance = np.cov(X_tensor.cpu().numpy(), rowvar=False)  # shape (2, 2)
@@ -911,6 +925,7 @@ def _(mo):
 
 @app.cell
 def _(
+    CONF95,
     GaussianMixture,
     MAX_ITER,
     SEED,
@@ -923,7 +938,6 @@ def _(
     plot_gmm,
     plt,
     torch,
-    CONF95,
 ):
     # Both fits start from the same k-means centres, so the differences come from the priors alone
     _common = dict(n_features=n_features, n_components=n_components, covariance_type='full', max_iter=10 * MAX_ITER, tol=1e-9, device=device, random_state=SEED, init_means='kmeans')
@@ -941,7 +955,7 @@ def _(
         plot_gmm(X, gmm=_gmm, ax=_ax, title=f'{_name}\nmean log-lik = {_gmm.score(X_tensor):.3f}', legend=False, ellipse_std_devs=CONF95)
     plt.tight_layout()
     plt.gcf()
-    return gmm_mle, gmm_map
+    return gmm_map, gmm_mle
 
 
 @app.cell(hide_code=True)
@@ -1010,7 +1024,7 @@ def _(mo):
     (For `tied_spherical` the code adds $\varepsilon\,d$ once to the trace, as for `spherical`.) The weight prior is independent of all this and is applied on top.
 
     !!! note "Restrictions"
-        The mean/covariance priors (hence NIW) are implemented for the six classic covariance types only; the 8 GPCM-only codes raise `NotImplementedError`, because a conjugate prior would have to be derived per parameterization. `GaussianMixture.suggest_priors(X, n_components, covariance_type)` returns a data-driven starting point `(mean_prior, mean_precision_prior, covariance_prior, degrees_of_freedom_prior)`; it is required in Gibbs mode ([11 -- Dirichlet Process Mixtures](11_dpgmm.ipynb)).
+        The mean/covariance priors (hence NIW) are implemented for the six classic covariance types only; the 8 GPCM-only codes raise `NotImplementedError`, because a conjugate prior would have to be derived per parameterization. `GaussianMixture.suggest_priors(X, n_components, covariance_type)` returns a data-driven starting point `(mean_prior, mean_precision_prior, covariance_prior, degrees_of_freedom_prior)`; it is required in Gibbs mode ([10 -- Dirichlet Process Mixtures](10_dpgmm.ipynb)).
 
     ### NIW versus a single prior
 
@@ -1074,9 +1088,11 @@ def _(mo):
 
 @app.cell
 def _(
+    CONF95,
     GaussianMixture,
     MAX_ITER,
     device,
+    fig_size,
     n_components,
     n_features,
     niw_Psi0,
@@ -1087,8 +1103,6 @@ def _(
     niw_nu0,
     plot_gmm,
     plt,
-    fig_size,
-    CONF95,
 ):
     _fig, _axes = plt.subplots(2, 2, figsize=fig_size(2, 2))
     _fig.suptitle('Comparison: Different Prior Configurations')
@@ -1108,103 +1122,141 @@ def _(
 
 
 @app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    ## Sensitivity to the NIW Hyperparameters
+def _(SENS_D, SENS_K, mo):
+    mo.md(rf"""
+    ## Sensitivity: Weight and Covariance Priors
 
-    How much does the fit depend on each hyperparameter, and on how much data there is? The function below fits the NIW model over a grid of two hyperparameters at a time (the others at defaults: $\kappa_0=1$, $\nu_0=d+10$, $\mu_0=0$, $\Psi_0=I$) and shows the final log-likelihood as a heatmap, for all six pairs of $\kappa_0$, $\nu_0$, $\Psi_0$ (a scale times the identity) and $\mu_0$ (the corners at $\pm m$). (In the fast docs build, `TGMM_DOCS_FAST=1`, the grids are coarser and the larger datasets smaller.)
+    How much does the fit depend on the priors, and on how much data there is? A prior can only help when a component has more parameters than its data can pin down, so this section uses a bigger problem than the 2-D blobs above: **{SENS_K} components in {SENS_D} dimensions**, where every component has {SENS_D} mean parameters and {SENS_D * (SENS_D + 1) // 2} covariance parameters. The data come from a random ground truth (centres drawn from $\mathcal N(0,2^2I)$, and a random full covariance per component with eigenvalues between 0.3 and 1.5). The interactive version at the end of the notebook lets you change the number of components, the dimension and the number of points.
+
+    The two priors worth tuning are the one on the **weights** (`weight_concentration_prior`, the Dirichlet $\alpha$) and the one on the **covariances** ($\nu_0$ and $\Psi_0$). The means are best left free, so they get a very weak prior throughout: $\mu_0$ is the mean of the training data and $\kappa_0=0.01$, worth a hundredth of an observation. One heatmap then tries every combination of the other two, loosest in the top-left corner and strictest in the bottom-right:
+
+    - **Rows, the weight prior**, from loose to strict: a flat prior ($\alpha=1$, which leaves the maximum-likelihood weights alone), then equal $\alpha=10$, $100$ and $1000$ (small, medium and large next to the hundreds of points of a component; they pull the weights toward equal values), and an *unequal* prior with $\alpha$ running from 1 to 1000 in the order of the components' maximum-likelihood weights, so that it makes the biggest component bigger still.
+    - **Columns, the covariance prior**: for each strength $\nu_0$, from loose to strict ($d+2$, $d+10$, $d+50$ and $d+200$ pseudo-observations), three guesses $\sigma_0^2=0.3$, $1$ and $3$ for the covariance. Here $\Psi_0=\nu_0\,\sigma_0^2\,I$, so that $\nu_0$ is only the *strength* of the belief and $\sigma_0^2$ its content (as above: to encode a guess $\Sigma^\ast$ with strength $\nu_0$, pass $\nu_0\Sigma^\ast$). The true eigenvalues lie between 0.3 and 1.5, so $\sigma_0^2=1$ is about right while 0.3 is too tight and 3 too wide.
+
+    Each cell answers one question: **did the prior improve on maximum likelihood?** It shows the mean log-likelihood of the MAP fit on a large *held-out* sample from the same ground truth, minus that of the maximum-likelihood fit to the same training data (both start from the same k-means centres, so the prior is the only difference). **Green** means the prior beats the MLE, yellow means no difference, **red** means it is worse; the figure title gives the MLE's own held-out log-likelihood for reference. Held-out data are needed because on the training data the MLE maximises the log-likelihood by construction, so a MAP fit can never be above it there (the section *All Three Priors Together* above shows this). The colour scale is symmetric-logarithmic, so gains of a hundredth of a nat and losses of many nats are both visible. The numbers in the cells are exact.
     """)
     return
 
 
 @app.cell
-def _(GaussianMixture, np, plt, torch, fig_size):
-    def analyze_niw_hyperparameters(X_tensor, n_components, n_features, device, title_suffix="", fast=False):
-        """Run NIW hyperparameter sensitivity analysis on given data (coarser grids when `fast`)."""
-        kappa_grid = [0.1, 10.0, 1000] if fast else [0.1, 1.0, 10.0, 100.0, 1000]
-        nu_grid = [n_features, 50, 500] if fast else [n_features, 10, 50, 100, 500, 1000]
-        psi_scales = [0.1, 10.0, 1000.0] if fast else [0.1, 1.0, 10.0, 100.0, 1000.0]
-        m0_scales = [0, 4, 16] if fast else [0, 2, 4, 8, 16]
-        signs = torch.tensor([[1.0, 1.0], [-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0]], device=device)
-        psi_grid = [torch.eye(n_features, device=device).unsqueeze(0).expand(n_components, -1, -1) * scale for scale in psi_scales]
-        m0_grid = [signs * float(m) for m in m0_scales]  # 0 -> all zeros, else corners at +-m
+def _(SEED, device, np, torch):
+    SENS_K, SENS_D = 6, 10  # components and dimensions of the figures below (the interactive section at the end changes them)
 
-        # Default values
-        kappa_default = 1.0
-        nu_default = n_features + 10
-        m0_default = torch.zeros(n_components, n_features, device=device)
-        psi_default = torch.eye(n_features, device=device).unsqueeze(0).expand(n_components, -1, -1) * 1.0
+    def true_mixture(n_components, n_features, seed):
+        """A random ground truth: component centres ~ N(0, 2^2 I) and a random full covariance per component (eigenvalues in [0.3, 1.5])."""
+        rng = np.random.default_rng(seed)
+        means = rng.normal(0.0, 2.0, size=(n_components, n_features))
+        covs = []
+        for _k in range(n_components):
+            q, _ = np.linalg.qr(rng.normal(size=(n_features, n_features)))
+            covs.append((q * rng.uniform(0.3, 1.5, size=n_features)) @ q.T)
+        return means, np.array(covs)
 
-        # The 6 parameter pairs
-        param_combinations = [
-            {'x': 'nu', 'y': 'kappa', 'x_grid': nu_grid, 'y_grid': kappa_grid, 'x_label': 'ν₀ (Degrees of Freedom)', 'y_label': 'κ₀ (Mean Precision)', 'fixed': {'m0': m0_default, 'psi': psi_default}},
-            {'x': 'psi', 'y': 'kappa', 'x_grid': list(range(len(psi_grid))), 'y_grid': kappa_grid, 'x_label': 'Ψ₀ Scale', 'y_label': 'κ₀ (Mean Precision)', 'fixed': {'nu': nu_default, 'm0': m0_default}},
-            {'x': 'm0', 'y': 'kappa', 'x_grid': list(range(len(m0_grid))), 'y_grid': kappa_grid, 'x_label': 'μ₀ Configuration', 'y_label': 'κ₀ (Mean Precision)', 'fixed': {'nu': nu_default, 'psi': psi_default}},
-            {'x': 'psi', 'y': 'nu', 'x_grid': list(range(len(psi_grid))), 'y_grid': nu_grid, 'x_label': 'Ψ₀ Scale', 'y_label': 'ν₀ (Degrees of Freedom)', 'fixed': {'kappa': kappa_default, 'm0': m0_default}},
-            {'x': 'm0', 'y': 'nu', 'x_grid': list(range(len(m0_grid))), 'y_grid': nu_grid, 'x_label': 'μ₀ Configuration', 'y_label': 'ν₀ (Degrees of Freedom)', 'fixed': {'kappa': kappa_default, 'psi': psi_default}},
-            {'x': 'm0', 'y': 'psi', 'x_grid': list(range(len(m0_grid))), 'y_grid': list(range(len(psi_grid))), 'x_label': 'μ₀ Configuration', 'y_label': 'Ψ₀ Scale', 'fixed': {'kappa': kappa_default, 'nu': nu_default}},
-        ]
-        psi_labels = [f'{v:g}' for v in psi_scales]
-        m0_labels = ['0' if m == 0 else f'±{m}' for m in m0_scales]
+    def draw_mixture(truth, n_per, seed):
+        """Points from the ground truth: n_per[k] from component k (or n_per from each component, if it is an int), as a float32 tensor."""
+        means, covs = truth
+        rng = np.random.default_rng(seed)
+        if np.isscalar(n_per):
+            n_per = [int(n_per)] * len(means)
+        X = np.vstack([rng.multivariate_normal(m, c, int(n)) for m, c, n in zip(means, covs, n_per)])
+        return torch.tensor(X, dtype=torch.float32, device=device)
 
-        fig, axes = plt.subplots(2, 3, figsize=fig_size(2, 3))
-        axes = axes.flatten()
-        for idx, combo in enumerate(param_combinations):
-            ll_matrix = np.zeros((len(combo['y_grid']), len(combo['x_grid'])))
-            for i, y_val in enumerate(combo['y_grid']):
-                for j, x_val in enumerate(combo['x_grid']):
-                    params = combo['fixed'].copy()
-                    for _axis, _val in (('y', y_val), ('x', x_val)):  # look up m0 / psi from their grids, take the others as they are
-                        if combo[_axis] == 'm0':
-                            params['m0'] = m0_grid[_val]
-                        elif combo[_axis] == 'psi':
-                            params['psi'] = psi_grid[_val]
-                        else:
-                            params[combo[_axis]] = _val
-                    model = GaussianMixture(
-                        n_features=n_features, n_components=n_components, covariance_type='full', max_iter=1000, device=device,
-                        mean_prior=params.get('m0', m0_default), mean_precision_prior=params.get('kappa', kappa_default),
-                        covariance_prior=params.get('psi', psi_default), degrees_of_freedom_prior=params.get('nu', nu_default),
-                    )
-                    model.fit(X_tensor)
-                    assert model.converged_, f"Model did not converge for {combo['y']}={y_val}, {combo['x']}={x_val}"
-                    ll_matrix[i, j] = model.lower_bound_
-
-            ax = axes[idx]
-            im = ax.imshow(ll_matrix, cmap='RdYlGn', aspect='auto')
-            ax.set_title(f'{combo["y_label"]} vs {combo["x_label"]}', pad=10)
-            ax.set_xlabel(combo['x_label'])
-            ax.set_ylabel(combo['y_label'])
-            ax.set_xticks(range(len(combo['x_grid'])))
-            ax.set_xticklabels(m0_labels if combo['x'] == 'm0' else psi_labels if combo['x'] == 'psi' else [f'{v}' for v in combo['x_grid']])
-            ax.set_yticks(range(len(combo['y_grid'])))
-            ax.set_yticklabels(m0_labels if combo['y'] == 'm0' else psi_labels if combo['y'] == 'psi' else [f'{v}' for v in combo['y_grid']])
-            cbar = plt.colorbar(im, ax=ax)
-            cbar.set_label('LL', rotation=270, labelpad=12)
-            for i in range(len(combo['y_grid'])):
-                for j in range(len(combo['x_grid'])):
-                    ax.text(j, i, f'{ll_matrix[i, j]:.3f}', ha='center', va='center', fontweight='bold', fontsize=8)
-
-        plt.suptitle(f'NIW Prior Hyperparameter Interactions: Log-Likelihood Heatmaps{title_suffix}', y=0.995)
-        plt.tight_layout()
-        return fig
-
-    return (analyze_niw_hyperparameters,)
+    sens_truth = true_mixture(SENS_K, SENS_D, SEED)
+    return SENS_D, SENS_K, draw_mixture, sens_truth, true_mixture
 
 
 @app.cell
-def _(
-    FAST,
-    analyze_niw_hyperparameters,
-    device,
-    n_components,
-    n_features,
-    niw_X_tensor,
-    plt,
-):
-    print('Experiment 1: 100 samples per component (the NIW data above)')
-    analyze_niw_hyperparameters(niw_X_tensor, n_components, n_features, device, title_suffix=' (n=100/comp)', fast=FAST)
-    plt.gcf()
+def _(GaussianMixture, SEED, device, np, plt, torch, warnings):
+    from matplotlib.colors import SymLogNorm
+
+    def analyze_prior_grid(X_train, X_test, n_components, n_features, title_suffix=''):
+        """Weight priors (rows) against covariance priors (columns), loosest in the top-left corner and strictest in the bottom-right, with a very
+        weak prior on the means throughout. Each cell is the mean log-likelihood on the held-out `X_test` of the MAP fit to `X_train` MINUS that of the
+        maximum-likelihood fit (green: the prior helped). Returns `(figure, summary)`."""
+        K, d = n_components, n_features
+        # columns: the strength nu_0 of the covariance prior (groups, loose to strict) times three guesses sigma_0^2 for the covariance, Psi_0 = nu_0 sigma_0^2 I
+        nu_grid = [d + 2, d + 10, d + 50, d + 200]
+        sig_grid = [0.3, 1.0, 3.0]
+        columns = [(nu, sig) for nu in nu_grid for sig in sig_grid]
+        mean_prior = X_train.mean(0, keepdim=True).repeat(K, 1)  # the means roam free: a very weak prior at the data mean
+        mean_precision = 0.01
+        identity = torch.eye(d, device=device).unsqueeze(0).expand(K, -1, -1)
+
+        # The reference: maximum likelihood from the same k-means start as every MAP fit, so the priors are the only difference
+        fit_kw = dict(n_features=d, n_components=K, covariance_type='full', max_iter=1000, device=device, init_means='kmeans', random_state=SEED)
+        n_unconverged = 0
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')  # not-converged / near-zero-weight warnings are expected in the extreme corners of the grid
+            mle = GaussianMixture(**fit_kw).fit(X_train)
+            mle_heldout = mle.score(X_test)
+            # rows: the Dirichlet prior on the weights, from loose to strict. Component numbers are arbitrary, so the unequal prior is defined
+            # through the data: alpha grows from 1 to 1000 with the component's maximum-likelihood weight (it exaggerates the imbalance).
+            unequal = np.empty(K)
+            unequal[np.argsort(mle.weights_.cpu().numpy())] = np.geomspace(1.0, 1000.0, K)
+            weight_rows = [('flat, α=1', np.ones(K)), ('equal, small: α=10', np.full(K, 10.0)), ('equal, medium: α=100', np.full(K, 100.0)),
+                           ('equal, large: α=1000', np.full(K, 1000.0)), ('unequal: α=1…1000', unequal)]
+            gain = np.full((len(weight_rows), len(columns)), np.nan)  # held-out log-likelihood of the MAP fit minus that of the MLE fit
+            for i, (_label, alpha) in enumerate(weight_rows):
+                alpha = torch.tensor(alpha, dtype=torch.float32, device=device)
+                for j, (nu, sig) in enumerate(columns):
+                    model = GaussianMixture(weight_concentration_prior=alpha, mean_prior=mean_prior, mean_precision_prior=mean_precision,
+                                            covariance_prior=identity * (nu * sig), degrees_of_freedom_prior=float(nu), **fit_kw).fit(X_train)
+                    n_unconverged += not model.converged_
+                    gain[i, j] = model.score(X_test) - mle_heldout
+        summary = dict(n_cells=int(gain.size), n_green=int((gain > 0).sum()), best=float(np.nanmax(gain)), median=float(np.nanmedian(gain)),
+                       worst=float(np.nanmin(gain)), mle=float(mle_heldout), n_unconverged=int(n_unconverged), gain=gain)
+
+        # A colour scale centred on 0 (= as good as the MLE). It is symmetric-logarithmic: gains are small next to losses, and both have to be visible.
+        limit = max(float(np.nanmax(np.abs(gain))), 0.02)
+        norm = SymLogNorm(linthresh=0.01, vmin=-limit, vmax=limit, base=10)
+        fig, ax = plt.subplots(figsize=(11, 4.8), layout='constrained')
+        im = ax.imshow(gain, cmap='RdYlGn', norm=norm, aspect='auto')
+        ax.grid(False)
+        ax.set_yticks(range(len(weight_rows)))
+        ax.set_yticklabels([label for label, _ in weight_rows])
+        ax.set_ylabel('weight prior (loose to strict)')
+        ax.set_xticks(range(len(columns)))
+        ax.set_xticklabels([f'{sig:g}' for _, sig in columns])
+        ax.set_xlabel('covariance guess σ₀² within each strength ν₀ (loose to strict from left to right)')
+        for edge in range(len(sig_grid), len(columns), len(sig_grid)):
+            ax.axvline(edge - 0.5, color='white', linewidth=3)  # one group per strength nu_0
+        top = ax.secondary_xaxis('top')
+        top.set_xticks([len(sig_grid) * g + (len(sig_grid) - 1) / 2 for g in range(len(nu_grid))])
+        top.set_xticklabels([f'ν₀ = {nu}' for nu in nu_grid])
+        top.tick_params(length=0)
+        for i in range(gain.shape[0]):
+            for j in range(gain.shape[1]):
+                dark = not 0.12 < float(norm(gain[i, j])) < 0.88  # white text on the dark ends of the colour scale
+                ax.text(j, i, f'{gain[i, j]:+.3g}', ha='center', va='center', fontweight='bold', fontsize=8, color='white' if dark else 'black')
+        cbar = fig.colorbar(im, ax=ax, shrink=0.8)
+        cbar.set_label('held-out log-likelihood: MAP minus MLE (symlog scale)')
+        fig.suptitle(f'Weight and covariance priors against maximum likelihood on new data, with a very weak prior on the means{title_suffix}\n'
+                     f'(MLE held-out log-likelihood = {mle_heldout:.3f}; green: the prior is better, red: worse)')
+        return fig, summary
+
+    def describe_niw(s):
+        """One line with the numbers of a sensitivity figure, so the text under a figure always matches it."""
+        line = (f"**In this run** the prior beats maximum likelihood in {s['n_green']} of the {s['n_cells']} cells ({100 * s['n_green'] / s['n_cells']:.0f}%), "
+                f"by up to {s['best']:+.3g} nats per point; the median cell is {s['median']:+.3g} and the worst {s['worst']:+.3g}.")
+        return line + (f" {s['n_unconverged']} of the fits stopped at the iteration limit." if s['n_unconverged'] else '')
+
+    return analyze_prior_grid, describe_niw
+
+
+@app.cell
+def _(SEED, SENS_D, SENS_K, analyze_prior_grid, draw_mixture, sens_truth):
+    niw_fig1, niw_sum1 = analyze_prior_grid(draw_mixture(sens_truth, 100, SEED + 1), draw_mixture(sens_truth, 20000 // SENS_K, SEED + 100), SENS_K, SENS_D, title_suffix=' (n=100/comp)')
+    niw_fig1
+    return (niw_sum1,)
+
+
+@app.cell(hide_code=True)
+def _(describe_niw, mo, niw_sum1):
+    mo.md(rf"""
+    {describe_niw(niw_sum1)}
+
+    Read the grid column by column first: the covariance prior decides almost everything. In every strength group the middle column, the right guess $\sigma_0^2=1$, is the greenest, and it stays green up to $\nu_0=d+50$; a guess that is too tight ($0.3$) or too wide ($3$) is green only for the loosest strength and turns red as the prior gets stricter. Then row by row: the first two rows are the same, because $\alpha=10$ is worth only 9 pseudo-points next to the 100 points of a component; $\alpha=100$ and $\alpha=1000$ cost more and more, since the true weights are equal and already well estimated, so pulling them toward equal can only add bias; and the unequal prior, which exaggerates the imbalance, is the worst weight prior in most columns. The strict bottom-right corner is the most expensive, and the only gains are in the loose, roughly right top rows.
+    """)
     return
 
 
@@ -1213,31 +1265,25 @@ def _(mo):
     mo.md(r"""
     ### What happens with more points per component?
 
-    The prior counts as $\kappa_0$ and $\nu_0$ pseudo-observations, so with more data its influence fades: with 1000 points per component (300 in the fast docs build) the heatmaps flatten. In a full run, the spread of the log-likelihood over the $\kappa_0\times\nu_0$ grid (with $\Psi_0=I$, $\mu_0=0$) falls from about 7.2 at 100 points per component to about 0.9 at 1000.
+    The covariance prior counts as $\nu_0$ pseudo-observations and a weight prior as $\alpha_k-1$, so with more data their influence fades. Same ground truth, 1000 points per component.
     """)
     return
 
 
 @app.cell
-def _(
-    FAST,
-    SEED,
-    analyze_niw_hyperparameters,
-    device,
-    n_components,
-    n_features,
-    niw_true_covs,
-    niw_true_means,
-    np,
-    plt,
-    torch,
-):
-    _n_per = 300 if FAST else 1000
-    _rng = np.random.default_rng(SEED + 1)
-    _X = np.vstack([_rng.multivariate_normal(_m, _c, _n_per) for _m, _c in zip(niw_true_means, niw_true_covs)])
-    print(f'Experiment 2: {_n_per} samples per component')
-    analyze_niw_hyperparameters(torch.tensor(_X, dtype=torch.float32, device=device), n_components, n_features, device, title_suffix=f' (n={_n_per}/comp)', fast=FAST)
-    plt.gcf()
+def _(SEED, SENS_D, SENS_K, analyze_prior_grid, draw_mixture, sens_truth):
+    niw_fig2, niw_sum2 = analyze_prior_grid(draw_mixture(sens_truth, 1000, SEED + 1), draw_mixture(sens_truth, 20000 // SENS_K, SEED + 100), SENS_K, SENS_D, title_suffix=' (n=1000/comp)')
+    niw_fig2
+    return (niw_sum2,)
+
+
+@app.cell(hide_code=True)
+def _(describe_niw, mo, niw_sum2):
+    mo.md(rf"""
+    {describe_niw(niw_sum2)}
+
+    The same grid, but with many times more points than parameters per component the maximum-likelihood fit is already accurate and there is almost nothing left to gain: the best cell is worth about a thousandth of a nat. The first four rows are identical (nothing that a thousand points per component already pin down is moved by an equal weight prior of up to $\alpha=1000$), the strictest covariance prior ($\nu_0=d+200$) is red whatever the guess, and the unequal weight prior, which is wrong about the weights, costs a little in every column.
+    """)
     return
 
 
@@ -1246,144 +1292,199 @@ def _(mo):
     mo.md(r"""
     ### What happens with different numbers of points per component?
 
-    With unequal component sizes the small components feel the prior much more strongly than the large ones.
+    With unequal component sizes the maximum-likelihood weights are unequal too, and the small components feel the priors much more strongly than the large ones. Here the component sizes grow geometrically from 100 to 5000 points. The held-out sample has the same number of points from every component (a new draw from the same ground truth), so every component counts equally on new data; with held-out data in the training proportions the large components would dominate the score and hide what the priors do to the small ones.
     """)
     return
 
 
 @app.cell
-def _(
-    FAST,
-    SEED,
-    analyze_niw_hyperparameters,
-    device,
-    n_components,
-    n_features,
-    niw_true_covs,
-    niw_true_means,
-    np,
-    plt,
-    torch,
-):
-    _n_per = [100, 200, 300, 500] if FAST else [100, 500, 1000, 5000]
-    _rng = np.random.default_rng(SEED + 2)
-    _X = np.vstack([_rng.multivariate_normal(_m, _c, _n) for _m, _c, _n in zip(niw_true_means, niw_true_covs, _n_per)])
-    print(f'Experiment 3: {_n_per} samples per component (unequal)')
-    analyze_niw_hyperparameters(torch.tensor(_X, dtype=torch.float32, device=device), n_components, n_features, device, title_suffix=f' (n={_n_per})', fast=FAST)
-    plt.gcf()
+def _(SEED, SENS_D, SENS_K, analyze_prior_grid, draw_mixture, np, sens_truth):
+    _n_per = np.geomspace(100, 5000, SENS_K).round().astype(int)
+    niw_fig3, niw_sum3 = analyze_prior_grid(draw_mixture(sens_truth, _n_per, SEED + 2), draw_mixture(sens_truth, 20000 // SENS_K, SEED + 100), SENS_K, SENS_D, title_suffix=f' (n={_n_per.tolist()})')
+    niw_fig3
+    return (niw_sum3,)
+
+
+@app.cell(hide_code=True)
+def _(describe_niw, mo, niw_sum3):
+    mo.md(rf"""
+    {describe_niw(niw_sum3)}
+
+    Now the weight rows matter. The training proportions are unequal, but the held-out sample gives every component the same weight, so a prior toward *equal* weights helps: $\alpha=1000$ gains about $+0.1$ to $+0.14$ nats in every column up to $\nu_0=d+50$, $\alpha=100$ a little, and the unequal prior, which exaggerates the imbalance, does not. A weight prior is a statement about the weights of the data you will see *next*, not about the training sample, so it pays only when you expect them to differ from the training proportions in the direction it pushes. The covariance columns behave as before, and are now dominated by the components with only a few hundred points, since the prior's share of component $k$ is $\nu_0/(\nu_0+n_k)$.
+    """)
     return
 
 
 @app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
+def _(SENS_D, SENS_K, mo):
+    mo.md(rf"""
     ## The Prior and the Amount of Data: What It Means for New Data
 
-    The heatmaps above show one thing again and again: **how much a prior matters depends on how many points each component has.** The M-step formulas say why. In the update of component $k$ the prior is worth $\kappa_0$ pseudo-observations for the mean and $\nu_0$ for the covariance, next to the $n_k$ real ones:
+    The heatmaps above show one thing again and again: **how much a prior matters depends on how many points each component has, relative to how many parameters it has.** The M-step formulas say why. In the update of component $k$ the prior is worth $\kappa_0$ pseudo-observations for the mean and $\nu_0$ for the covariance, next to the $n_k$ real ones:
 
     $$
-    \mu_k=\frac{n_k\bar y_k+\kappa_0\mu_0}{n_k+\kappa_0},\qquad
-    \Sigma_k=\frac{\Psi_0+W_k+\dots}{\nu_0+n_k},
+    \mu_k=\frac{{n_k\bar y_k+\kappa_0\mu_0}}{{n_k+\kappa_0}},\qquad
+    \Sigma_k=\frac{{\Psi_0+W_k+\dots}}{{\nu_0+n_k}},
     $$
 
     so the prior's share of the mean is $\kappa_0/(\kappa_0+n_k)$ and of the covariance $\nu_0/(\nu_0+n_k)$. With $n_k$ in the single digits the prior dominates; with $n_k$ in the hundreds it is negligible.
 
-    This matters most when a fitted mixture is applied to **new, unseen data**. A maximum-likelihood fit on a handful of points can place a component on a few observations and give it a tiny, nearly singular covariance, which scores well on the training data and terribly on anything else. A prior is a regulariser against exactly that. The experiment below measures it: fit by maximum likelihood and with a weakly informative NIW prior (set from the training data only: $\mu_0$ the training mean, $\kappa_0=1$, $\nu_0=d+2$, and a prior covariance guess of 10% of the training covariance divided by $K$) on training sets of growing size drawn from the default blobs, and score both on a large held-out set from the same blobs.
+    This matters most when a fitted mixture is applied to **new, unseen data**. A maximum-likelihood fit on a handful of points can place a component on a few observations and give it a tiny, nearly singular covariance, which scores well on the training data and terribly on anything else, and the problem grows with the dimension: a full covariance has $d(d+1)/2$ parameters, and with $n_k\le d$ points it is singular. A prior is a regulariser against exactly that. The experiment below measures it on the same ground truth as above ({SENS_K} components in {SENS_D} dimensions): fit by maximum likelihood and with a weakly informative NIW prior on training sets of growing size, and score both on a large held-out set. The prior is set from the training data only, with the library's own helper `GaussianMixture.suggest_priors`: $\mu_0$ the training mean, $\kappa_0=0.1$, $\nu_0=d+2$ and a covariance guess $\Sigma^\ast$ equal to the pooled within-cluster covariance of a k-means partition, passed as `covariance_prior`$=\nu_0\Sigma^\ast$.
     """)
     return
 
 
 @app.cell
-def _(
-    FAST,
-    GaussianMixture,
-    SEED,
-    default_blobs,
-    device,
-    fig_size,
-    generate_gmm_data,
-    n_components,
-    np,
-    plt,
-    torch,
-    warnings,
-):
-    _centers, _covs, _ns = default_blobs()
-    _props = np.array(_ns) / sum(_ns)
+def _(GaussianMixture, SEED, SENS_D, SENS_K, device, draw_mixture, fig_size, np, plt, true_mixture, warnings):
+    def heldout_experiment(n_components, n_features, sizes=(10, 20, 50, 100, 300, 1000), n_repeats=10):
+        """Mean held-out log-likelihood of a maximum-likelihood fit and of a weak, data-driven NIW fit, for growing numbers of training points per component."""
+        truth = true_mixture(n_components, n_features, SEED)
+        X_heldout = draw_mixture(truth, 20000 // n_components, 10000 + SEED)
 
-    def draw_blobs(n, seed):
-        """n points from the default four blobs, in the proportions of the tutorial data."""
-        _counts = [max(int(round(n * _p)), 2) for _p in _props]
-        return generate_gmm_data(_centers, _covs, _counts, device=device, random_state=seed)[0]
+        def heldout_ll(X_train, with_prior):
+            kw = {}
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore')  # tiny training sets make tgmm warn about near-zero weights: expected here
+                    if with_prior:
+                        mu0, kappa0, sigma0, nu0 = GaussianMixture.suggest_priors(X_train, n_components, 'full', random_state=0)
+                        kw = dict(mean_prior=mu0.unsqueeze(0).repeat(n_components, 1), mean_precision_prior=kappa0,
+                                  covariance_prior=(nu0 * sigma0).unsqueeze(0).repeat(n_components, 1, 1), degrees_of_freedom_prior=nu0)
+                    g = GaussianMixture(n_components=n_components, n_features=n_features, covariance_type='full', init_means='kmeans', random_state=0, max_iter=500, device=device, **kw).fit(X_train)
+                    return float(g.score(X_heldout))
+            except Exception:  # a degenerate (singular) fit counts as a failed run
+                return float('nan')
 
-    X_heldout = draw_blobs(30000, 10000 + SEED)
+        ll_mle = np.full((len(sizes), n_repeats), np.nan)
+        ll_map = np.full((len(sizes), n_repeats), np.nan)
+        for i, n in enumerate(sizes):
+            for r in range(n_repeats):
+                X_train = draw_mixture(truth, n, r)  # the same training set for both fits
+                ll_mle[i, r] = heldout_ll(X_train, False)
+                ll_map[i, r] = heldout_ll(X_train, True)
+        return dict(K=n_components, d=n_features, sizes=list(sizes), ll_mle=ll_mle, ll_map=ll_map, gap=ll_map - ll_mle)  # gap: positive means the prior helped on new data
 
-    def heldout_ll(X_train, with_prior):
-        """Mean log-likelihood on the held-out set of a fit to X_train (maximum likelihood, or with the weakly informative NIW prior)."""
-        _kw = {}
-        if with_prior:
-            _nu0 = float(X_train.shape[1] + 2)
-            _S = torch.cov(X_train.T)
-            _kw = dict(mean_prior=X_train.mean(0, keepdim=True).repeat(n_components, 1), mean_precision_prior=1.0,
-                       covariance_prior=(_nu0 * 0.1 * _S / n_components).unsqueeze(0).repeat(n_components, 1, 1), degrees_of_freedom_prior=_nu0)
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter('ignore')  # tiny training sets make tgmm warn about near-zero weights: expected here
-                _g = GaussianMixture(n_components=n_components, n_features=X_train.shape[1], covariance_type='full', init_means='kmeans', random_state=0, max_iter=500, device=device, **_kw).fit(X_train)
-            return float(_g.score(X_heldout))
-        except Exception:  # a degenerate (singular) fit counts as a failed run
-            return float('nan')
+    def plot_heldout(res):
+        sizes = res['sizes']
+        fig, axs = plt.subplots(1, 2, figsize=fig_size(1, 2))
+        def band(a):  # median and its 10th-90th percentile range over the training sets, as error-bar lengths
+            med, lo, hi = np.nanmedian(a, axis=1), np.nanpercentile(a, 10, axis=1), np.nanpercentile(a, 90, axis=1)
+            return med, [med - lo, hi - med]
 
-    train_sizes = [20, 30, 60, 100, 300, 1000, 3000]  # cheap, so the docs build runs the full experiment too
-    n_repeats = 10
-    ll_mle = np.zeros((len(train_sizes), n_repeats))
-    ll_map = np.zeros((len(train_sizes), n_repeats))
-    for _i, _n in enumerate(train_sizes):
-        for _r in range(n_repeats):
-            _X_train = draw_blobs(_n, _r)  # the same training set for both fits
-            ll_mle[_i, _r] = heldout_ll(_X_train, False)
-            ll_map[_i, _r] = heldout_ll(_X_train, True)
-    gap = ll_map - ll_mle  # paired difference per training set: positive means the prior helped on new data
-    print(f'{len(train_sizes)} training sizes x {n_repeats} training sets; failed fits: MLE {int(np.isnan(ll_mle).sum())}, MAP {int(np.isnan(ll_map).sum())}')
+        for ll, label, color in ((res['ll_mle'], 'maximum likelihood', 'tab:red'), (res['ll_map'], 'NIW prior (MAP)', 'tab:green')):
+            med, err = band(ll)
+            axs[0].errorbar(sizes, med, yerr=err, marker='o', capsize=3, color=color, label=label)
+        axs[0].set_xscale('log')
+        axs[0].set_yscale('symlog', linthresh=10)  # a fit with fewer points than dimensions scores thousands of nats worse: keep the rest visible
+        axs[0].set_xlabel('training points per component $n_k$')
+        axs[0].set_ylabel('log-likelihood per held-out point')
+        axs[0].set_title('Held-out log-likelihood (median, 10-90%)')
+        axs[0].legend()
+        med, err = band(res['gap'])
+        axs[1].errorbar(sizes, med, yerr=err, marker='o', capsize=3, color='k')
+        axs[1].axhline(0, color='gray', ls='--', lw=1)
+        axs[1].set_xscale('log')
+        axs[1].set_yscale('symlog', linthresh=0.01)
+        axs[1].set_xlabel('training points per component $n_k$')
+        axs[1].set_ylabel('MAP minus MLE')
+        axs[1].set_title('Gain from the prior (above 0: it helps)')
+        fig.suptitle(f"{res['K']} components, {res['d']} dimensions: a full covariance has {res['d'] * (res['d'] + 1) // 2} parameters")
+        fig.tight_layout()
+        return fig
 
-    _fig, _axs = plt.subplots(1, 2, figsize=fig_size(1, 2))
-    for _ll, _label, _color in ((ll_mle, 'maximum likelihood', 'tab:red'), (ll_map, 'NIW prior (MAP)', 'tab:green')):
-        _axs[0].errorbar(train_sizes, np.nanmean(_ll, axis=1), yerr=np.nanstd(_ll, axis=1), marker='o', capsize=3, color=_color, label=_label)
-    _axs[0].set_xscale('log')
-    _axs[0].set_xlabel('training points $n$')
-    _axs[0].set_ylabel('mean log-likelihood on held-out data')
-    _axs[0].set_title('Held-out log-likelihood')
-    _axs[0].legend()
-    _axs[1].errorbar(train_sizes, np.nanmean(gap, axis=1), yerr=np.nanstd(gap, axis=1), marker='o', capsize=3, color='k')
-    _axs[1].axhline(0, color='gray', ls='--', lw=1)
-    _axs[1].set_xscale('log')
-    _axs[1].set_xlabel('training points $n$')
-    _axs[1].set_ylabel('MAP minus MLE')
-    _axs[1].set_title('Gain from the prior (above 0: it helps)')
-    plt.tight_layout()
-    plt.gcf()
-    return gap, ll_map, ll_mle, train_sizes
+    def heldout_md(res):
+        """The table and the numbers quoted in the text under the held-out figure, computed from `res`."""
+        sizes, ll_mle, ll_map, gap, d = res['sizes'], res['ll_mle'], res['ll_map'], res['gap'], res['d']
+
+        def f(x, sign=False):
+            if not np.isfinite(x):
+                return 'n/a'
+            s = '+' if sign else ''
+            return format(x, s + '.4f') if abs(x) < 0.01 else format(x, s + '.3f') if abs(x) < 1000 else format(x, s + '.0f')
+
+        def cell(a, sign=False):  # median [10th percentile, 90th percentile]
+            return f'{f(np.nanmedian(a), sign)} [{f(np.nanpercentile(a, 10), sign)}, {f(np.nanpercentile(a, 90), sign)}]'
+
+        rows = '\n'.join(f'| {n} | {cell(ll_mle[i])} | {cell(ll_map[i])} | {cell(gap[i], True)} |' for i, n in enumerate(sizes))
+        n0, nl = sizes[0], sizes[-1]
+        with np.errstate(all='ignore'):
+            g0, gl = np.nanmedian(gap[0]), np.nanmedian(gap[-1])
+        singular = f", which is not more than the {d} dimensions, so the sample covariance is singular" if n0 <= d else ''
+        verdict = (f"the typical gain from the prior is {f(g0, True)} ({'positive: the prior helps' if g0 > 0 else 'negative: the prior hurts'})"
+                   if np.isfinite(g0) else 'the gain cannot be computed there because a fit failed (see the note below the table)')
+        failed = (" A failed fit means a covariance matrix that is not positive definite. For the data-driven prior this happens, for example, when the whole "
+                  f"training set has fewer than $d+K={d + res['K']}$ points, because the pooled covariance that serves as the guess is then singular." if np.isnan(ll_map).any() else '')
+        return rf"""
+| points per component $n_k$ | MLE (held-out) | MAP (held-out) | MAP − MLE |
+|---|---|---|---|
+{rows}
+
+(Median over {ll_mle.shape[1]} training sets with the 10th and 90th percentile in brackets, because the failure of the maximum-likelihood fit on tiny training sets is heavy-tailed; the right column is the paired difference. Failed fits: MLE {int(np.isnan(ll_mle).sum())}, MAP {int(np.isnan(ll_map).sum())}.{failed}) With only {n0} points per component{singular}, the maximum-likelihood fit scores {f(np.nanmedian(ll_mle[0]) if not np.isnan(ll_mle[0]).all() else np.nan)} on the held-out data, and {verdict}. By $n_k={nl}$ the two fits are practically the same ({f(gl, True)}): the prior has washed out.
+
+**Take-aways for using a fitted mixture on new data.**
+
+- The prior's weight is $\kappa_0/(\kappa_0+n_k)$ and $\nu_0/(\nu_0+n_k)$: it regularises a fit with few points per component and disappears with many. The same hyperparameters therefore behave very differently on a small and a large training set.
+- What the prior buys grows with the number of parameters per component, that is, with the dimension: in two dimensions it is negligible from a few dozen points per component, in ten it is still noticeable at a hundred (change $K$ and $d$ in the interactive section below to see this).
+- A prior is a guess, and a wrong one costs something while the data are still few enough to feel it (the red cells of the heatmaps above). Here the guess comes from the training data themselves, which is why it helps; keep $\kappa_0$ and $\nu_0$ small compared with the component sizes you expect (a few observations, not hundreds) unless you know the structure.
+- Judge the choice on held-out data, not on the training log-likelihood: the MAP fit always has the lower training log-likelihood (it optimises likelihood times prior), but that is not the number that matters for new data.
+"""
+
+    heldout_res = heldout_experiment(SENS_K, SENS_D)
+    heldout_fig = plot_heldout(heldout_res)
+    heldout_fig
+    return heldout_experiment, heldout_md, heldout_res, plot_heldout
 
 
 @app.cell(hide_code=True)
-def _(gap, ll_map, ll_mle, mo, np, train_sizes):
-    _rows = '\n'.join(
-        f'| {_n} | {_n // 4} | {np.nanmean(ll_mle[_i]):.3f} ± {np.nanstd(ll_mle[_i]):.3f} | {np.nanmean(ll_map[_i]):.3f} ± {np.nanstd(ll_map[_i]):.3f} | {np.nanmean(gap[_i]):+.3f} |'
-        for _i, _n in enumerate(train_sizes)
-    )
-    mo.md(f"""
-    | training points $n$ | average points per component $n/K$ | MLE (held-out) | MAP (held-out) | MAP − MLE |
-    |---|---|---|---|---|
-    {_rows}
+def _(heldout_md, heldout_res, mo):
+    mo.md(heldout_md(heldout_res))
+    return
 
-    (Mean ± standard deviation over the training sets; the right column is the paired difference.) With only {train_sizes[0] // 4} points per component on average (the smallest blob gets about 1 in 15) the maximum-likelihood fit generalises poorly (held-out {np.nanmean(ll_mle[0]):.2f}, and it varies a lot from one training set to the next) and the average gain from the prior is {np.nanmean(gap[0]):+.2f} (positive: the prior helps). By $n={train_sizes[-1]}$ the two fits are practically the same ({np.nanmean(gap[-1]):+.3f}): the prior has washed out.
 
-    **Take-aways for using a fitted mixture on new data.**
+@app.cell(hide_code=True)
+def _(SENS_D, SENS_K, mo):
+    mo.md(rf"""
+    ## Try it yourself (interactive version)
 
-    - The prior's weight is $\\kappa_0/(\\kappa_0+n_k)$ and $\\nu_0/(\\nu_0+n_k)$: it regularises a fit with few points per component and disappears with many. The same hyperparameters therefore behave very differently on a small and a large training set.
-    - A prior is a guess, and a wrong guess costs something while the data are still few enough to feel it. Here the prior covariance and the shared prior mean are only roughly right for these blobs, and the gap in the middle rows shows the price. Keep $\\kappa_0$ and $\\nu_0$ small compared with the component sizes you expect (a few observations, not hundreds) unless you know the structure.
-    - Judge the choice on held-out data, not on the training log-likelihood: the MAP fit always has the lower training log-likelihood (it optimises likelihood times prior), but that is not the number that matters for new data.
+    The page you are reading shows the default problem ({SENS_K} components in {SENS_D} dimensions). In the interactive version of this notebook (the link at the top of the page, on molab, or `marimo edit` locally) the controls below change the **number of components**, the **dimension** and, for the heatmap, the **points per component**, and redraw the sensitivity heatmap and the held-out experiment for that problem. The prior is worth most when the dimension is high and the components have few points; try $d=2$ against $d=20$, or 30 points per component against 1000.
     """)
+    return
+
+
+@app.cell
+def _(SENS_D, SENS_K, mo):
+    # docs: hide-cell
+    sens_k = mo.ui.slider(2, 12, step=1, value=SENS_K, label='components K', debounce=True, show_value=True)
+    sens_d = mo.ui.slider(2, 30, step=1, value=SENS_D, label='dimension d', debounce=True, show_value=True)
+    sens_n = mo.ui.dropdown(options={'30': 30, '100': 100, '300': 300, '1000': 1000}, value='100', label='points per component (heatmap)')
+    mo.hstack([sens_k, sens_d, sens_n], justify='start')
+    return sens_d, sens_k, sens_n
+
+
+@app.cell
+def _(SEED, SENS_D, SENS_K, analyze_prior_grid, describe_niw, draw_mixture, mo, sens_d, sens_k, sens_n, true_mixture):
+    # docs: hide-cell
+    _K, _d, _n = int(sens_k.value), int(sens_d.value), int(sens_n.value)
+    if (_K, _d, _n) == (SENS_K, SENS_D, 100):
+        _out = mo.md(f'*Change a control to redraw the heatmap for another problem ({SENS_K} components, {SENS_D} dimensions, 100 points per component is the first heatmap above).*')
+    else:
+        _truth = true_mixture(_K, _d, SEED)
+        _fig, _s = analyze_prior_grid(draw_mixture(_truth, _n, SEED + 1), draw_mixture(_truth, 20000 // _K, SEED + 100), _K, _d, title_suffix=f' (K={_K}, d={_d}, n={_n}/comp)')
+        _out = mo.vstack([_fig, mo.md(describe_niw(_s))])
+    _out
+    return
+
+
+@app.cell
+def _(SENS_D, SENS_K, heldout_experiment, heldout_md, mo, plot_heldout, sens_d, sens_k):
+    # docs: hide-cell
+    _K, _d = int(sens_k.value), int(sens_d.value)
+    if (_K, _d) == (SENS_K, SENS_D):
+        _out = mo.md(f'*Change the number of components or the dimension to redraw the held-out experiment for another problem ({SENS_K} components, {SENS_D} dimensions is the figure above).*')
+    else:
+        _res = heldout_experiment(_K, _d)
+        _out = mo.vstack([plot_heldout(_res), mo.md(heldout_md(_res))])
+    _out
     return
 
 

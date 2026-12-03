@@ -8,8 +8,14 @@ matplotlib>=3.10.1
 seaborn>=0.12.2
 scikit-learn>=1.2.2
 pandas
-tqdm
 mpltern>=1.0.0           # tutorial 09
+
+# Appendix A1 compares tgmm with these (a missing one leaves its columns empty, so the page would lose its results)
+torchmetrics
+hdbscan
+POT
+geomloss
+pomegranate
 
 # MkDocs and Material theme
 mkdocs>=1.5.0,<2

@@ -66,12 +66,13 @@ tgmm automatically uses CUDA if available. To enable GPU acceleration:
 
 ## Optional Dependencies
 
-For running the tutorial notebooks (scikit-learn is used by some notebooks for datasets and PCA, pandas for the
-`select_model(...).to_dataframe()` tables):
+The tutorials are [marimo](https://marimo.io) notebooks (`notebooks/*.py`). Opened with `marimo edit --sandbox notebooks/01_introduction.py`,
+the dependencies listed in the header of each file are installed automatically. To install them yourself (scikit-learn for
+some datasets and scores, pandas for the `select_model(...).to_dataframe()` tables):
 
 ```bash
-pip install jupyter scikit-learn pandas tqdm
-# from a source checkout, the "examples" extra installs tqdm and pandas:
+pip install marimo scikit-learn pandas
+# from a source checkout, the "examples" extra installs pandas:
 pip install -e ".[examples]"
 ```
 

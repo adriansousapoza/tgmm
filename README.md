@@ -14,7 +14,7 @@
 **tgmm** is a flexible, GPU-accelerated implementation of Gaussian Mixture Models (GMM) in PyTorch.
 It supports EM, MAP and Gibbs-sampling (Dirichlet-process) estimation, 14 covariance structures,
 several EM variants, fixed values and bounds on the parameters, semi-supervised and
-positive-unlabeled learning, a uniform noise component, missing-value EM, marginal/conditional
+positive-unlabeled learning, marginal/conditional
 distributions, several initialisation strategies (k-means, k-means++, ...), model selection,
 and a comprehensive suite of clustering metrics and visualization tools.
 
@@ -91,14 +91,19 @@ The core `GaussianMixture` class supports:
   `'EVE'`, `'EEV'`, `'VVE'`, `'VEV'`, `'EVV'`, plus mclust aliases for the 6 above)
 - **Estimation Methods**: MLE (Maximum Likelihood) or MAP (Maximum A Posteriori) with priors
 - **Algorithms**: `algorithm='em'` (standard), `'cem'` (Classification EM), `'sem'` (Stochastic
-  EM), or `'saem'` (Stochastic Approximation EM); `temperature` for deterministic annealing EM
-  on top of any of those
+  EM), `'saem'` (Stochastic Approximation EM) or `'gradient'` (gradient EM, with any `torch.optim`
+  optimiser in place of the M-step); `temperature` for deterministic annealing EM on top of those
 - **Scalable fitting**: optional `batch_size` chunks the E-step and sufficient-statistics
   accumulation over rows, bounding peak memory on large datasets; `step_size` switches to
   mini-batch/online EM (plus `partial_fit` for streaming); optional Aitken-accelerated
   stopping rule via `convergence='aitken'`
 - **Dirichlet-process mixtures**: `GaussianMixture(n_components=None, ...)` runs a collapsed Gibbs
-  sampler that infers the number of components from the data
+  sampler that infers the number of clusters; started from one cluster (`init_k=1`) and counting the clusters with more than
+  5% of the points (`weight_threshold`), it finds the four blobs of the tutorials
+- **Constraints and weights**: lower and upper bounds, or fixed values, on the weights, means and covariances (per component),
+  `frozen_components`, and `sample_weight` for weighted rows
+- **Marginals and conditionals**: `marginal` and `condition` return the mixture of a subset of the features, or of the
+  features given the others (Gaussian mixture regression) from the data
 - **Initialization**: Multiple strategies via `GMMInitializer`
 - **Model Selection**: `bic`/`aic`/`icl` methods for comparing fits at different `n_components`,
   or sweep a grid automatically with `select_model`
@@ -116,17 +121,21 @@ Support for conjugate priors enables proper Bayesian inference:
 
 Comprehensive evaluation with `ClusteringMetrics`:
 
-**Unsupervised Metrics** (no ground truth needed; `metric`, `noise_label`, and optional
-`n_components` shared across all of them):
+**Unsupervised Metrics** (no ground truth needed; `metric` and optional `n_components` are shared by the
+six centroid-based indices, and DBCV takes a `noise_label` for HDBSCAN output):
 - Silhouette Score, Davies-Bouldin Index, Calinski-Harabasz Index, Dunn Index
-- WB-Index, Wemmert-Gancarski Index, DBCV -- top performers in the Simpson, Campello &
-  Stojanovski (2025) clustering-validity benchmark
+- WB-Index, Wemmert-Gancarski Index, DBCV -- among the best performers (with Silhouette and Calinski-Harabasz) in the
+  Simpson, Campello & Stojanovski (2026) clustering-validity benchmark
   (BIC/AIC/ICL are `bic`/`aic`/`icl` methods on `GaussianMixture` directly -- including `GaussianMixture(n_components=None, ...)` -- not `ClusteringMetrics`)
 
 **Supervised Metrics** (with ground truth labels):
 - Adjusted Rand Index (ARI), Normalized/Adjusted Mutual Information, Purity
 - Homogeneity, Completeness, V-Measure (weighted via `beta`), Normalized Information Distance
 - Confusion Matrix and per-class Classification Report (precision, recall, F1, ROC-AUC)
+
+**Distances between distributions** (`tgmm.divergences`, plus the Monte Carlo KL divergence in `ClusteringMetrics`):
+- Between fitted mixtures: L2 distance and Cauchy-Schwarz divergence (closed form), Mixture-Wasserstein distance (Delon & Desolneux, 2020), Jensen-Shannon divergence
+- Between samples: Sinkhorn divergence (differentiable, log-domain), MMD (Gaussian kernel), energy distance
 
 ### 4. Visualization Tools
 
@@ -135,6 +144,8 @@ Flexible plotting utilities in `tgmm.plotting`:
 - Component ellipses at multiple confidence levels
 - Cluster coloring, ground-truth comparison, and log-likelihood coloring
 - Initial vs. final mean trajectories and weight-scaled markers
+
+Every option is documented in the [plotting API reference](https://adriansousapoza.github.io/tgmm/api/plotting/).
 
 ### 5. Semi-Supervised and Positive-Unlabeled Fitting
 
@@ -148,12 +159,12 @@ class); any `-1` present runs semi-supervised EM (`unlabeled_weight`, `label_con
 per-row positive probability under the SCAR assumption, with `anchor in ('fixed', 'prior', 'free')`
 controlling identifiability.
 
-See the [Semi-Supervised and PU Fitting](https://adriansousapoza.github.io/tgmm/notebooks/15_semi_supervised_pu/) tutorial.
+See the [Semi-Supervised and PU Fitting](https://adriansousapoza.github.io/tgmm/notebooks/09_supervision/) tutorial.
 
 ### 6. Density-based clustering and building blocks
 
 - **`HDBSCAN`**: a PyTorch implementation of hierarchical density-based clustering (no `K`
-  needed, non-convex clusters, explicit noise points).
+  needed, non-convex clusters, explicit noise points; `n_clusters=K` asks for exactly `K` clusters).
 - **`SufficientStats`** (the additive per-component statistics behind every M-step, used by
   chunked, online and streaming fitting) and **`BaseMixture`** (the EM machinery shared by
   `GaussianMixture` and `ConditionalGaussianMixture`) are public.

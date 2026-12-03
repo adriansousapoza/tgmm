@@ -18,7 +18,7 @@
 
 import marimo
 
-__generated_with = "0.25.1"
+__generated_with = "0.25.2"
 app = marimo.App(width="medium")
 
 
@@ -46,9 +46,10 @@ def _(mo):
     mo.md(r"""
     # Constraints, Frozen Components and Sample Weights
 
-    Sometimes part of the model is *known*: the class proportions come from a census, a reference population has a known mean, the means
-    must stay inside the measurement range, the variances must stay below a noise ceiling. This tutorial shows how to tell
-    `GaussianMixture` what you know, why EM still works when you do (the log-likelihood stays monotone), and how to fit a *weighted* sample.
+    Sometimes part of the model is *known*: the class proportions come from a census, a reference population has a known mean, the mean of each
+    cluster must stay inside its calibration range, the variances must stay below a noise ceiling. This tutorial shows how to tell
+    `GaussianMixture` what you know, with a lower bound, an upper bound, both, or a fixed value for the weights, the means and the covariances
+    (each of them per component), why EM still works when you do (the log-likelihood stays monotone), and how to fit a *weighted* sample.
     """)
     return
 
@@ -113,8 +114,8 @@ def _(mo):
     mo.md(r"""
     ## The data and an unconstrained reference fit
 
-    We use the default four blobs of the earlier tutorials. To make "component $k$" mean "blob $k$" (so that a constraint on component $k$ is a statement about blob $k$),
-    every fit below starts from the true centres, covariances and weights, passed as tensors. The reference model is the plain maximum-likelihood fit.
+    We use the default four blobs of the earlier tutorials. A constraint is a statement about a *component*, and the components of a mixture have no natural order, so to make
+    "component $k$" mean "blob $k$" every fit below starts from the true blob centres, passed as `init_means` (everything else starts from the defaults). The reference model is the plain maximum-likelihood fit.
     """)
     return
 
@@ -130,15 +131,23 @@ def _(SEED, default_blobs, make_default_data, np, torch):
     init_means = torch.tensor(np.stack(centers), dtype=torch.float64)
     init_covs = torch.tensor(np.stack(covs), dtype=torch.float64)
     init_weights = torch.tensor(n_samples, dtype=torch.float64) / n_total
-    return X, X_np, init_covs, init_means, init_weights, n_total, y_true
+    return (
+        X,
+        X_np,
+        init_covs,
+        init_means,
+        init_weights,
+        n_samples,
+        n_total,
+        y_true,
+    )
 
 
 @app.cell
-def _(GaussianMixture, MAX_ITER, X, init_covs, init_means, init_weights):
+def _(GaussianMixture, MAX_ITER, X, init_means):
     def fit_gmm(X_fit=X, **kwargs):
-        """Fit a 4-component model started from the true parameters; extra keyword arguments add constraints."""
-        options = dict(n_components=4, init_means=init_means, init_covariances=init_covs, init_weights=init_weights,
-                       max_iter=MAX_ITER, tol=1e-9)
+        """Fit a 4-component model started from the true blob centres; extra keyword arguments add constraints."""
+        options = dict(n_components=4, init_means=init_means, max_iter=MAX_ITER, tol=1e-9)
         options.update(kwargs)
         return GaussianMixture(**options).fit(X_fit)
 
@@ -154,6 +163,32 @@ def _(gmm_free, np, pd):
         'mean y': gmm_free.means_[:, 1].cpu().numpy().round(3),
         'covariance eigenvalues': [np.linalg.eigvalsh(c).round(3).tolist() for c in gmm_free.covariances_.cpu().numpy()],
     }, index=pd.RangeIndex(1, 5, name='component'))
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## Specifying a constraint
+
+    `weight_bounds`, `mean_bounds` and `covariance_bounds` take the same kinds of specification:
+
+    | you know | specification |
+    | --- | --- |
+    | a lower bound | `{'lower': lo}` or `(lo, None)` |
+    | an upper bound | `{'upper': hi}` or `(None, hi)` |
+    | both | `{'lower': lo, 'upper': hi}` or `(lo, hi)` |
+    | the value | `{'fixed': value}`, the same as `lo = hi = value` |
+
+    Each of `lo`, `hi` and `value` is a scalar (the same for every component) or has **one entry per component**, so that every component has its own bounds: a `(K,)` tensor for the weights and for the
+    covariance bounds, a `(K, d)` tensor for the means (a `(d,)` tensor is one box shared by all of them). A component that is not bounded on one side gets `-inf` or `inf` there.
+
+    * **weights**: $lo_k\le\pi_k\le hi_k$, and the weights still sum to one;
+    * **means**: $lo_{kj}\le\mu_{kj}\le hi_{kj}$ for every coordinate. Means are bounded per component (each cluster has its own range, for instance from a calibration); one box shared by all of them is a strong statement
+      that rarely holds, and constraints that tie the means to each other, such as a minimum distance between two components, are not available;
+    * **covariances**: bounds on the *variances* for the diagonal and spherical types and on the *eigenvalues* of each covariance for the full ones. A fixed value pins the variance (the eigenvalues, so $vI$ for a full covariance);
+      to hold a covariance *matrix*, use `frozen_covariances` (below).
+    """)
     return
 
 
@@ -179,7 +214,7 @@ def _(mo):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ## Weights: `fixed_weights` and `weight_bounds`
+    ## Weights: `weight_bounds`
 
     For the weights the problem is $\max_\pi\sum_kn_k\log\pi_k$ subject to $\sum_k\pi_k=1$ and $lo_k\le\pi_k\le hi_k$. The Lagrangian (multiplier $\nu$ for the sum constraint) gives
 
@@ -212,10 +247,9 @@ def _(n_samples, np, optimize, torch, water_fill_weights):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    Now inside a fit. `weight_bounds=(0.1, 0.32)` forces every weight into $[0.1,0.32]$, and `fixed_weights` holds the weights at given values for the whole fit
-    (positive, summing to one, and not combined with `weight_bounds`). `active_constraints_` reports which bounds bind at the solution.
-    The band is chosen so that the problem is not degenerate (with four components, $0.1+3\times0.3=1$ would leave a single feasible point): the small blob is lifted to the lower bound,
-    the largest blobs are pushed against the upper bound (the table shows which bounds actually bind in the fit), and the others share what is left.
+    Now inside a fit, in all four forms. `weight_bounds=(0.1, 0.32)` forces every weight into $[0.1,0.32]$; the band is chosen so that the problem is not degenerate (with four components, $0.1+3\times0.3=1$ would leave a single feasible point).
+    The per-component form says something different about each blob: the small blob (component 2) makes up *at least* 10%, the last blob (component 4) *at most* 25%, and the other two are free. `{'fixed': ...}` holds the weights at given values for the whole fit.
+    `active_constraints_` reports which bounds bind at the solution (the table shows them for the first two).
     """)
     return
 
@@ -223,40 +257,41 @@ def _(mo):
 @app.cell
 def _(fit_gmm, gmm_free, pd, torch):
     gmm_wb = fit_gmm(weight_bounds=(0.1, 0.32))
-    gmm_fw = fit_gmm(fixed_weights=torch.tensor([0.25, 0.25, 0.25, 0.25]))
-    _active = gmm_wb.active_constraints_
+    gmm_wp = fit_gmm(weight_bounds={'lower': torch.tensor([0.0, 0.10, 0.0, 0.0]), 'upper': torch.tensor([1.0, 1.0, 1.0, 0.25])})
+    gmm_fw = fit_gmm(weight_bounds={'fixed': torch.tensor([0.25, 0.25, 0.25, 0.25])})
+    _active, _active_p = gmm_wb.active_constraints_, gmm_wp.active_constraints_
     pd.DataFrame({
         'free ML fit': gmm_free.weights_.cpu().numpy().round(4),
-        'weight_bounds=(0.1, 0.32)': gmm_wb.weights_.cpu().numpy().round(4),
-        'at lower bound': _active['weights_at_lower'].cpu().numpy(),
-        'at upper bound': _active['weights_at_upper'].cpu().numpy(),
-        'fixed_weights=0.25': gmm_fw.weights_.cpu().numpy().round(4),
+        '(0.1, 0.32)': gmm_wb.weights_.cpu().numpy().round(4),
+        'at lower / upper': [f"{'lower' if _l else ''}{'upper' if _u else ''}" or '-' for _l, _u in zip(_active['weights_at_lower'].tolist(), _active['weights_at_upper'].tolist())],
+        'per component: lower 0.10 on 2, upper 0.25 on 4': gmm_wp.weights_.cpu().numpy().round(4),
+        'at lower / upper ': [f"{'lower' if _l else ''}{'upper' if _u else ''}" or '-' for _l, _u in zip(_active_p['weights_at_lower'].tolist(), _active_p['weights_at_upper'].tolist())],
+        "{'fixed': 0.25}": gmm_fw.weights_.cpu().numpy().round(4),
     }, index=pd.RangeIndex(1, 5, name='component'))
-    return gmm_fw, gmm_wb
+    return gmm_fw, gmm_wb, gmm_wp
 
 
 @app.cell
-def _(gmm_free, gmm_fw, gmm_wb, plt):
+def _(gmm_free, gmm_fw, gmm_wb, gmm_wp, plt):
     _fig, _ax = plt.subplots(figsize=(6.5, 4.5))
-    _w = 0.26
-    for _i, (_name, _g) in enumerate([('free', gmm_free), ('weight_bounds=(0.1, 0.32)', gmm_wb), ('fixed_weights=0.25', gmm_fw)]):
-        _ax.bar([k + (_i - 1) * _w for k in range(4)], _g.weights_.cpu().numpy(), width=_w, label=_name)
-    _ax.axhspan(0.1, 0.32, color='grey', alpha=0.12, label='allowed band')
+    _models = [('free', gmm_free), ('(0.1, 0.32)', gmm_wb), ('lower 0.10 on 2, upper 0.25 on 4', gmm_wp), ("{'fixed': 0.25}", gmm_fw)]
+    _w = 0.2
+    for _i, (_name, _g) in enumerate(_models):
+        _ax.bar([k + (_i - 1.5) * _w for k in range(4)], _g.weights_.cpu().numpy(), width=_w, label=_name)
     _ax.set_xticks(range(4))
     _ax.set_xticklabels([f'component {k + 1}' for k in range(4)])
     _ax.set_ylabel('mixing weight $\\pi_k$')
     _ax.legend()
     plt.tight_layout()
     plt.gcf()
-    return
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ## Means: `mean_bounds`
+    ## Means: `mean_bounds`, one range per component
 
-    The part of $Q$ that involves $\mu_k$ is $-\tfrac12n_k(\mu_k-\bar y_k)^\top\Sigma_k^{-1}(\mu_k-\bar y_k)$, to be maximised over the box $lo\le\mu_k\le hi$ (each bound a scalar, a $(d,)$ or a $(K,d)$ tensor; use $\pm\infty$ for one side).
+    The part of $Q$ that involves $\mu_k$ is $-\tfrac12n_k(\mu_k-\bar y_k)^\top\Sigma_k^{-1}(\mu_k-\bar y_k)$, to be maximised over the box $lo_k\le\mu_k\le hi_k$ of component $k$ (use $\pm\infty$ for an open side).
 
     * For **diagonal and spherical** covariances $\Sigma_k^{-1}$ is diagonal, the problem separates by coordinate, and the exact solution is $\mu_k=\operatorname{clip}(\bar y_k,lo,hi)$.
     * For **full** covariances it is a box-constrained quadratic program. With $P=\Sigma_k^{-1}$, the exact conditional maximiser in coordinate $j$ is
@@ -287,42 +322,54 @@ def _(box_qp_coordinate_ascent, np, optimize, torch):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    In a fit, `mean_bounds=(lo, hi)` constrains every component. Here every mean must lie in $[-1,1.5]^2$ -- the true centres of three blobs are outside that box:
+    In a fit, give every blob its own range, using all four forms at once: component 1 (the blob at $(0,2)$) must have its second coordinate *at most* $1.5$, component 2 (the small blob at $(2,-2)$) its first coordinate *at least* $2.5$,
+    component 3 (the blob at $(0,0)$) its mean in the box $[0.3,1]\times[-0.3,0.3]$, and component 4 (the blob at $(2,2)$) *fixed* at $(1.5,1.5)$. The true centres of all four violate their range, so every bound binds.
+    One tensor holds the lower bounds and one the upper bounds, with $\pm\infty$ where a coordinate is open:
     """)
     return
 
 
 @app.cell
 def _(fit_gmm, pd, torch):
-    MEAN_BOX = (torch.tensor([-1.0, -1.0]), torch.tensor([1.5, 1.5]))
-    gmm_mb = fit_gmm(mean_bounds=MEAN_BOX)
+    _inf = float('inf')
+    MEAN_LOWER = torch.tensor([[-_inf, -_inf], [2.5, -_inf], [0.3, -0.3], [1.5, 1.5]])
+    MEAN_UPPER = torch.tensor([[_inf, 1.5], [_inf, _inf], [1.0, 0.3], [1.5, 1.5]])
+    gmm_mb = fit_gmm(mean_bounds={'lower': MEAN_LOWER, 'upper': MEAN_UPPER})
     _active = gmm_mb.active_constraints_
     pd.DataFrame({
-        'mean x': gmm_mb.means_[:, 0].cpu().numpy().round(3),
-        'mean y': gmm_mb.means_[:, 1].cpu().numpy().round(3),
-        'x at upper': _active['means_at_upper'][:, 0].cpu().numpy(),
-        'y at upper': _active['means_at_upper'][:, 1].cpu().numpy(),
-        'y at lower': _active['means_at_lower'][:, 1].cpu().numpy(),
+        'mean': [m.round(3).tolist() for m in gmm_mb.means_.cpu().numpy()],
+        'lower bound': [[None if _v == -_inf else _v for _v in _r] for _r in MEAN_LOWER.tolist()],
+        'upper bound': [[None if _v == _inf else _v for _v in _r] for _r in MEAN_UPPER.tolist()],
+        'at lower': [m.tolist() for m in _active['means_at_lower'].cpu().numpy()],
+        'at upper': [m.tolist() for m in _active['means_at_upper'].cpu().numpy()],
     }, index=pd.RangeIndex(1, 5, name='component'))
-    return MEAN_BOX, gmm_mb
+    return MEAN_LOWER, MEAN_UPPER, gmm_mb
 
 
 @app.cell
-def _(MEAN_BOX, Rectangle, X_np, gmm_free, gmm_mb, plot_gmm, plt):
+def _(MEAN_LOWER, MEAN_UPPER, Rectangle, X_np, gmm_free, gmm_mb, plot_gmm, plt):
     _fig, _axs = plt.subplots(1, 2, figsize=(11, 4.5), sharex=True, sharey=True)
-    plot_gmm(X_np, gmm=gmm_free, ax=_axs[0], title='free maximum-likelihood fit', ellipse_std_devs=[2.4477], point_size=4, legend=False)
-    plot_gmm(X_np, gmm=gmm_mb, ax=_axs[1], title='mean_bounds: box [-1, 1.5]^2', ellipse_std_devs=[2.4477], point_size=4, legend=False)
-    _lo, _hi = (b.cpu().numpy() for b in MEAN_BOX)
-    _axs[1].add_patch(Rectangle(_lo, *(_hi - _lo), fill=False, ls='--', color='k'))
+    plot_gmm(X_np, gmm=gmm_free, ax=_axs[0], title='free maximum-likelihood fit', color_by_cluster=True, ellipse_std_devs=[2.4477], point_size=4, legend=False)
+    plot_gmm(X_np, gmm=gmm_mb, ax=_axs[1], title='mean_bounds: a range per component (dashed, X = fixed)', color_by_cluster=True, ellipse_std_devs=[2.4477], point_size=4, legend=False)
+    _x0, _x1 = _axs[1].get_xlim()
+    _y0, _y1 = _axs[1].get_ylim()
+    _colors = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100']  # plot_gmm's cluster colours
+    for _k in range(4):
+        _lo, _hi = MEAN_LOWER[_k].numpy().copy(), MEAN_UPPER[_k].numpy().copy()
+        _lo = [max(_lo[0], _x0), max(_lo[1], _y0)]  # an open side runs to the edge of the picture
+        _hi = [min(_hi[0], _x1), min(_hi[1], _y1)]
+        if _lo == _hi:  # a fixed mean is a point
+            _axs[1].scatter([_lo[0]], [_lo[1]], marker='X', s=60, color=_colors[_k], edgecolors='black', zorder=6)
+        else:
+            _axs[1].add_patch(Rectangle(_lo, _hi[0] - _lo[0], _hi[1] - _lo[1], fill=False, ls='--', color=_colors[_k], lw=2.2, zorder=5))
     plt.tight_layout()
     plt.gcf()
-    return
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    Means that want to leave the box sit on its boundary (the table above), and the weights and covariances are re-estimated around the constrained means.
+    Means that want to leave their range sit on its boundary (the table above, and the dashed boxes: a one-sided bound is a box that is open on the other side, the fixed mean a point marked X), and the weights and covariances are re-estimated around the constrained means.
     A bounded fit is a **constrained maximum-likelihood** estimate: where a bound binds it is not an unbiased estimate of the unconstrained value.
     """)
     return
@@ -333,7 +380,7 @@ def _(mo):
     mo.md(r"""
     ## Covariances: `covariance_bounds`
 
-    `covariance_bounds=(lo, hi)` bounds the **variances** for `diag`, `spherical`, `tied_diag` and `tied_spherical`, and the **eigenvalues** of $\Sigma_k$ for `full` and `tied_full` ($lo\ge0$).
+    `covariance_bounds` bounds the **variances** for `diag`, `spherical`, `tied_diag` and `tied_spherical`, and the **eigenvalues** of $\Sigma_k$ for `full` and `tied_full` ($lo\ge0$); it takes the same forms as the other two (a bound per component is a `(K,)` tensor, a scalar for the tied types, which have one covariance).
     With $T_k$ the scatter about the *new* mean (so the order matters: the mean block is updated first), the unconstrained estimate is $T_k/n_k$ and `reg_covar` is added first, so `lo` is a hard floor.
 
     * **A scalar variance** $s$ minimises $n\log s+t/s$, which is unimodal with minimum at $t/n$; the bounded optimum is therefore $\operatorname{clip}(t/n,lo,hi)$.
@@ -418,6 +465,28 @@ def _(X_np, gmm_cb, gmm_free, plot_gmm, plt):
     return
 
 
+@app.cell
+def _(GaussianMixture, MAX_ITER, X, init_means, mo, torch):
+    _rows = []
+    for _t in ('full', 'diag', 'spherical', 'tied_full', 'tied_diag', 'tied_spherical'):
+        _g = GaussianMixture(n_components=4, covariance_type=_t, init_means=init_means, max_iter=MAX_ITER, tol=1e-9, covariance_bounds=(0.05, 0.5)).fit(X)
+        _c = _g.covariances_.cpu()
+        _v = torch.linalg.eigvalsh(_c) if _t in ('full', 'tied_full') else _c
+        _up = GaussianMixture(n_components=4, covariance_type=_t, init_means=init_means, max_iter=MAX_ITER, tol=1e-9, covariance_bounds={'upper': 0.5}).fit(X)
+        _vu = torch.linalg.eigvalsh(_up.covariances_.cpu()) if _t in ('full', 'tied_full') else _up.covariances_.cpu()
+        _fx = GaussianMixture(n_components=4, covariance_type=_t, init_means=init_means, max_iter=MAX_ITER, tol=1e-9, covariance_bounds={'fixed': 0.2}).fit(X)
+        _vf = torch.linalg.eigvalsh(_fx.covariances_.cpu()) if _t in ('full', 'tied_full') else _fx.covariances_.cpu()
+        _rows.append({'covariance_type': _t, 'bounds (0.05, 0.5): min / max': f'{float(_v.min()):.3f} / {float(_v.max()):.3f}',
+                      "{'upper': 0.5}: max": f'{float(_vu.max()):.3f}', "{'fixed': 0.2}: min / max": f'{float(_vf.min()):.3f} / {float(_vf.max()):.3f}'})
+    _head = list(_rows[0])
+    _table = '| ' + ' | '.join(_head) + ' |\n|' + '---|' * len(_head) + '\n' + '\n'.join('| ' + ' | '.join(str(_r[_h]) for _h in _head) + ' |' for _r in _rows)
+    mo.md('Does it work for every covariance type? The table fits each classic type with the bounds above, with an upper bound only and with a fixed value, and lists the smallest and largest variance (eigenvalue for the full types) of the fitted covariances:\n\n'
+          + _table
+          + "\n\nAll six respect their bounds. The eight GPCM codes whose volume, shape or orientation is shared across components (`'VEI'`, `'EVI'`, ...) raise `NotImplementedError`: clipping the covariance of one component would break the structure that is shared, "
+            "and there is no exact block update for it. The GPCM codes that coincide with a classic type (`'VVV'` is `'full'`, ...) are handled as that type.")
+    return
+
+
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
@@ -425,7 +494,7 @@ def _(mo):
 
     Instead of bounding a block you can **hold it at its initial value**. `frozen_means=[k, ...]` keeps those means at `init_means` (a tensor), `frozen_covariances=[k, ...]` keeps those covariances at `init_covariances`, and the older
     `frozen_components=[k, ...]` freezes both (the mixing weights of frozen components still update; priors never shrink them). This anchors a known "reference" population while the rest of the mixture is learned; it is what
-    `PositiveUnlabeledMixture(anchor='fixed')` uses ([15 -- Semi-Supervised and PU Fitting](15_semi_supervised_pu.ipynb)).
+    `PositiveUnlabeledMixture(anchor='fixed')` uses ([09 -- Semi-Supervised and PU Fitting](09_supervision.ipynb)).
 
     A frozen mean is restored *before* the covariance update, so that covariance is estimated from the scatter about the fixed mean, by the parallel-axis identity
 
@@ -437,7 +506,17 @@ def _(mo):
 
 
 @app.cell
-def _(GaussianMixture, MAX_ITER, X, init_covs, init_means, init_weights, np, pd, torch):
+def _(
+    GaussianMixture,
+    MAX_ITER,
+    X,
+    init_covs,
+    init_means,
+    init_weights,
+    np,
+    pd,
+    torch,
+):
     _start_means = init_means.clone()
     _start_means[0] = torch.tensor([0.5, 1.5])                 # a deliberately wrong, frozen mean for component 1
     gmm_frozen = GaussianMixture(n_components=4, init_means=_start_means, init_covariances=init_covs, init_weights=init_weights,
@@ -486,7 +565,7 @@ def _(mo):
 @app.cell
 def _(GaussianMixture, SEED, X, n_total, np, torch):
     _stepper = GaussianMixture(n_components=4, init_means='random', max_iter=1, tol=1e-30, warm_start=True, random_state=SEED,
-                               weight_bounds=(0.1, 0.4), mean_bounds=(torch.tensor([-1.0, -1.0]), torch.tensor([1.5, 1.5])),
+                               weight_bounds=(0.1, 0.4), mean_bounds={'lower': torch.tensor([[-1.0, -1.0]] * 4), 'upper': torch.tensor([[1.5, 1.5]] * 4)},
                                covariance_bounds=(0.05, 0.5))
     loglik_trace = []
     for _step in range(40):
@@ -513,27 +592,40 @@ def _(mo):
     mo.md(r"""
     ## Counting parameters: `bic` and `aic`
 
-    Fixed parameters are not free, so `bic` / `aic` discount them: `fixed_weights` removes $K-1$, each frozen mean $d$ and each frozen covariance its own parameter count; bounds do *not* change the count
+    Fixed parameters are not free, so `bic` / `aic` discount them: fixed weights (`weight_bounds={'fixed': ...}`) remove $K-1$, each frozen mean $d$ and each frozen covariance its own parameter count; bounds do *not* change the count
     (`frozen_components` keeps its earlier accounting). Recovering the implied number of free parameters $p$ from $\mathrm{BIC}=-2\ell+p\ln n$ shows it:
     """)
     return
 
 
 @app.cell
-def _(GaussianMixture, MAX_ITER, X, fit_gmm, gmm_free, init_covs, init_means, init_weights, n_total, np, pd, torch):
+def _(
+    GaussianMixture,
+    MAX_ITER,
+    X,
+    fit_gmm,
+    gmm_free,
+    init_covs,
+    init_means,
+    init_weights,
+    n_total,
+    np,
+    pd,
+    torch,
+):
     def implied_parameters(g):
         return round((g.bic(X) + 2 * n_total * g.score(X)) / np.log(n_total), 6)
 
     _kw = dict(n_components=4, init_means=init_means, init_covariances=init_covs, init_weights=init_weights, max_iter=MAX_ITER, tol=1e-9)
     _models = {
         'free fit': gmm_free,
-        'fixed_weights': fit_gmm(fixed_weights=torch.tensor([0.25] * 4)),
+        'fixed weights': fit_gmm(weight_bounds={'fixed': torch.tensor([0.25] * 4)}),
         'weight / mean / covariance bounds': fit_gmm(weight_bounds=(0.1, 0.4), mean_bounds=(-5.0, 5.0), covariance_bounds=(0.01, 2.0)),
         'frozen_means=(0,)': GaussianMixture(**_kw, frozen_means=(0,)).fit(X),
         'frozen_covariances=(2,)': GaussianMixture(**_kw, frozen_covariances=(2,)).fit(X),
     }
     pd.DataFrame({'implied free parameters': {k: implied_parameters(v) for k, v in _models.items()},
-                  'expected': {'free fit': 23, 'fixed_weights': 23 - 3, 'weight / mean / covariance bounds': 23,
+                  'expected': {'free fit': 23, 'fixed weights': 23 - 3, 'weight / mean / covariance bounds': 23,
                                'frozen_means=(0,)': 23 - 2, 'frozen_covariances=(2,)': 23 - 3}})
     return
 
@@ -621,54 +713,15 @@ def _(mo):
     mo.md(r"""
     ## What is (not) supported
 
-    Constraints work with `em`, `cem`, `sem`, `saem`, `batch_size`, online EM / `partial_fit`, row `sample_weight`, `missing='em'`, `noise=True` (mean and covariance bounds only), `select_model(..., **kwargs)` and save / load.
+    Constraints work with `em`, `cem`, `sem`, `saem`, `batch_size`, online EM / `partial_fit`, row `sample_weight`, `select_model(..., **kwargs)` and save / load.
     Initial parameters are projected into the feasible set (a `UserWarning` says so when a tensor you passed had to change). Each of the following raises a clear error:
 
     - Gibbs mode (`n_components=None`);
     - mean or covariance bounds, or frozen values, together with a mean or covariance prior;
     - `covariance_bounds` for the 8 GPCM codes without a classic name, and `frozen_covariances` / `frozen_components` for the tied types and those 8 codes (one factor is shared across components);
-    - weight constraints together with `noise=True` or `labels=`;
+    - weight bounds together with `labels=`;
     - any of these with per-feature $(n,d)$ `sample_weight`.
     """)
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    ## Try it yourself (interactive version)
-
-    The page you are reading shows the default setting of each control below. Open the interactive version (the link at the top of the page: molab, or `marimo edit` on your machine) to change them.
-
-    ### Try your own bounds
-
-    The controls below let you set the weight band, the box for the means and the variance cap, and the fit and picture
-    update. Statically you see the defaults: a weight band no blob touches, the mean box of the earlier section, and a variance cap of 3 that only the two elongated blobs reach.
-    """)
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    # docs: hide-cell
-    w_lo = mo.ui.slider(0.0, 0.25, step=0.01, value=0.05, label='weight lower bound', show_value=True)
-    w_hi = mo.ui.slider(0.25, 1.0, step=0.01, value=0.40, label='weight upper bound', show_value=True)
-    box_hi = mo.ui.slider(-1.0, 3.0, step=0.1, value=1.5, label='upper bound of both mean coordinates', show_value=True)
-    var_hi = mo.ui.slider(0.1, 6.0, step=0.05, value=3.0, label='variance (eigenvalue) cap', show_value=True)
-    mo.vstack([mo.hstack([w_lo, w_hi], justify='start'), mo.hstack([box_hi, var_hi], justify='start')])
-    return box_hi, var_hi, w_hi, w_lo
-
-
-@app.cell
-def _(X_np, box_hi, fit_gmm, plot_gmm, plt, torch, var_hi, w_hi, w_lo):
-    _upper = max(box_hi.value, -0.99)
-    gmm_user = fit_gmm(weight_bounds=(w_lo.value, w_hi.value), mean_bounds=(torch.tensor([-1.0, -1.0]), torch.tensor([_upper, _upper])),
-                       covariance_bounds=(0.05, var_hi.value))
-    _fig, _ax = plt.subplots(figsize=(6.5, 4.5))
-    plot_gmm(X_np, gmm=gmm_user, ax=_ax, ellipse_std_devs=[2.4477], point_size=4, legend=False,
-             title=f'weights {gmm_user.weights_.cpu().numpy().round(2).tolist()}')
-    plt.tight_layout()
-    plt.gcf()
     return
 
 

@@ -719,7 +719,7 @@ def _(FAST, device, generate_gmm_data, hdbscan_gmm_init, make_default_data, mo, 
     mo.md(
         "| data (true $K$ = 4) | draws with $K$ found = 4 | $K$ found, draw by draw (0 = no cluster found) |\n|---|---|---|\n" + "\n".join(_rows)
         + f"\n\nOn the overlapping blobs the Gaussians merge into fewer density peaks: HDBSCAN finds at most {max(_ov)} components there, so $K$ is underestimated" + (f" (in {_ov.count(0)} of the draws no cluster at all)" if 0 in _ov else "") + ". "
-        "The tutorial blobs sit in between and their $K$ changes from draw to draw (the draw used above, draw 0, is one where it finds 4). So treat the $K$ found as a candidate: choose $K$ with BIC or ICL ([13 -- Model Selection](13_model_selection.ipynb)) when the clusters overlap, "
+        "The tutorial blobs sit in between and their $K$ changes from draw to draw (the draw used above, draw 0, is one where it finds 4). So treat the $K$ found as a candidate: choose $K$ with BIC or ICL ([12 -- Model Selection](12_model_selection.ipynb)) when the clusters overlap, "
         "and if you know $K$, ask HDBSCAN for it with `hdbscan_gmm_init(X, n_clusters=4, min_cluster_size=20)` (the exactly-$K$ selection of Example 5, which needs a `min_cluster_size` small enough for the condensed tree to hold $K$ clusters; they are still dense cores, so check the fit)."
     )
     return
